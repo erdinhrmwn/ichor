@@ -1,0 +1,264 @@
+/// HTML as text: headings, lists, code and links stay, and all that is only for browsers goes.
+namespace ichor
+
+/// Elements whose content is not for reading.
+priv const UNREADABLE: [str; 9] = [
+    "script", "style", "noscript", "template", "svg", "nav", "footer", "iframe", "head"
+]
+
+/// Elements that begin on a line of their own.
+priv const BLOCKS: [str; 22] = [
+    "p", "div", "section", "article", "main", "header", "ul", "ol", "table", "tr", "blockquote", "figure",
+    "dl", "dt", "dd", "form", "details", "summary", "hr", "aside", "fieldset", "address"
+]
+
+/// What is being written, and what holds for it now.
+priv struct Reader {
+    from: Address
+    out: str = ""
+    /// Whether space and line breaks count, as in a listing.
+    is_listing: bool = false
+    /// Where an open link leads, and where its words begin.
+    link: Option<str> = .None
+    link_from: u64 = 0
+    /// Line breaks that come before the next words.
+    breaks: u64 = 0
+}
+
+/// The text of a page. Damaged HTML gives some text too, and never an error.
+priv fn text_of_html(html: str, from: Address) -> str {
+    let source = main_part(html)
+    let r = Reader { from: from.clone() }
+    if between(html, "<title", "</title") is .Some(words) {
+        r.write(words)
+        r.break_line(2)
+    }
+    let at: u64 = 0
+    loop () {
+        let start = source.find_from("<", at) ?? source.len()
+        r.write(source[at..start])
+        if start == source.len() { break }
+        if source[start..].starts_with("<!--") {
+            at = after(source, "-->", start)
+            continue()
+        }
+        let name = name_at(source, start + 1)
+        if name.is_empty() {
+            // A sign that means less, and no tag.
+            r.write("<")
+            at = start + 1
+            continue()
+        }
+        let end = end_of_tag(source, start)
+        let tag = source[start + 1..end].clone()
+        at = end
+        if UNREADABLE.any({ one => one == name }) {
+            at = after_element(source, name, end)
+            continue()
+        }
+        r.take(name, tag)
+        continue()
+    }
+    tidy(r.out)
+}
+
+/// The part that the page itself calls the main one, if it does.
+priv fn main_part(html: str) -> str {
+    for name in ["main", "article"] {
+        let .Some(start) = find_tag(html, name, 0) else { continue }
+        return html[start..after_element(html, name, end_of_tag(html, start))].clone()
+    }
+    html.clone()
+}
+
+/// Where a tag with this name begins, in small or capital letters.
+priv fn find_tag(html: str, name: str, from: u64) -> Option<u64> {
+    let at = from
+    loop () {
+        let start = html.find_from("<", at) catch { NotFound => return .None }
+        if name_at(html, start + 1) == name { return .Some(start) }
+        at = start + 1
+        continue()
+    }
+}
+
+/// Where an element ends whose start tag ends at `from`. One within another of the same name counts.
+priv fn after_element(html: str, name: str, from: u64) -> u64 {
+    let depth: u64 = 1
+    let at = from
+    loop () {
+        let start = html.find_from("<", at) catch { NotFound => return html.len() }
+        let found = name_at(html, start + 1)
+        at = start + 1
+        // Whatever a script has in it is no tag, except for its end.
+        let is_code = name == "script" || name == "style"
+        if found == "/$name" {
+            depth -= 1
+            if depth == 0 { return end_of_tag(html, start) }
+        } else if found == name && !is_code && !html[start..end_of_tag(html, start)].ends_with("/>") {
+            depth += 1
+        }
+        continue()
+    }
+}
+
+/// Just behind the `>` of a tag. One within quotes does not count.
+priv fn end_of_tag(html: str, start: u64) -> u64 {
+    let quote: u8 = 0
+    for i in start + 1..html.len() {
+        let byte = html.byte(i)
+        if quote != 0 {
+            if byte == quote { quote = 0 }
+        } else if byte == '"' || byte == '\'' {
+            quote = byte
+        } else if byte == '>' {
+            return i + 1
+        }
+    }
+    html.len()
+}
+
+/// The name of a tag, in small letters, with `/` before it when it ends an element. Empty when this is none.
+priv fn name_at(html: str, start: u64) -> str {
+    if start >= html.len() { return "" }
+    // <!doctype …> and <?xml …?> are for browsers.
+    if html.byte(start) == '!' || html.byte(start) == '?' { return "!" }
+    let first = if html.byte(start) == '/' { start + 1 } else { start }
+    let end = first
+    let last = std.num.min(first + LONGEST_TAG_NAME, html.len())
+    while end < last && std.text.is_ascii_alnum(html.byte(end)) { end += 1 }
+    if end == first { "" } else { std.text.lower(html[start..end]) }
+}
+
+priv const LONGEST_TAG_NAME: u64 = 30
+
+/// Just behind the next place with these words.
+priv fn after(text: str, words: str, from: u64) -> u64 {
+    let start = text.find_from(words, from) catch { NotFound => return text.len() }
+    start + words.len()
+}
+
+priv fn between(html: str, start: str, end: str) -> Option<str> {
+    let first = html.find(start) catch { NotFound => return .None }
+    let from = end_of_tag(html, first)
+    let last = html.find_from(end, from) catch { NotFound => return .None }
+    .Some(html[from..last].clone())
+}
+
+/// What an attribute of a tag says.
+priv fn attribute(tag: str, name: str) -> Option<str> {
+    let small = std.text.lower(tag)
+    // Small letters can have another length than capital ones, outside of ASCII.
+    if small.len() != tag.len() { return .None }
+    let start = small.find(" $name=") catch { NotFound => return .None }
+    let rest = tag[start + name.len() + 2..].clone()
+    if rest.is_empty() { return .None }
+    let quote = rest[0..1].clone()
+    if quote == "\"" || quote == "'" {
+        let end = rest.find_from(quote, 1) ?? rest.len()
+        return .Some(html.decode_entities_in(rest[1..end].clone(), .Attribute))
+    }
+    .Some(html.decode_entities_in(rest.split(" ")[0].split(">")[0].clone(), .Attribute))
+}
+
+/// Text with all space between its words made one.
+priv fn plain_words(text: str) -> str {
+    let decoded = html.decode_entities_in(text, .Data)
+    for space in ["\u{a0}", "\n", "\t", "\r"] { decoded = decoded.replace(space, " ") }
+    let words = [ word.clone() for word in decoded.split(" ") if !word.is_empty() ]
+    std.text.join(words, " ")
+}
+
+pub fn Reader.write(mut r: Reader, text: str) {
+    if text.is_empty() { return }
+    if r.is_listing {
+        r.out.push(html.decode_entities_in(text, .Data))
+        return
+    }
+    let words = plain_words(text)
+    if words.is_empty() && r.breaks > 0 { return }
+    r.begin()
+    let is_line_start = r.out.is_empty() || r.out.ends_with("\n") || r.out.ends_with(" ")
+    if is_space(text.byte(0)) && !is_line_start { r.out.push(" ") }
+    r.out.push(words)
+    let is_open = !words.is_empty() && is_space(text.byte(text.len() - 1))
+    if is_open { r.out.push(" ") }
+}
+
+priv fn is_space(byte: u8) -> bool { byte == ' ' || byte == '\n' || byte == '\t' || byte == '\r' }
+
+/// The next words stand on a new line, or in a new paragraph.
+pub fn Reader.break_line(mut r: Reader, count: u64) {
+    if !r.is_listing { r.breaks = std.num.max(r.breaks, count) }
+}
+
+/// Makes the line breaks that are due.
+pub fn Reader.begin(mut r: Reader) {
+    if r.breaks > 0 && !r.out.is_empty() { r.out.push("\n".repeat(r.breaks)) }
+    r.breaks = 0
+}
+
+/// Writes signs of its own in front of what follows.
+pub fn Reader.mark(mut r: Reader, sign: str) {
+    r.begin()
+    r.out.push(sign)
+}
+
+pub fn Reader.take(mut r: Reader, name: str, tag: str) {
+    let is_end = name.starts_with("/")
+    let plain: str = if is_end { name[1..].clone() } else { name.clone() }
+    match plain {
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            r.break_line(2)
+            if !is_end { r.mark("${"#".repeat((plain.byte(1) - '0').to_u64())} ") }
+        }
+        "li" => if !is_end {
+            r.break_line(1)
+            r.mark("- ")
+        }
+        "br" => if r.is_listing { r.out.push("\n") } else { r.break_line(1) }
+        "pre" => {
+            if !is_end { r.break_line(2) }
+            r.is_listing = false
+            r.mark(if is_end { "\n```" } else { "```\n" })
+            if is_end { r.break_line(2) }
+            r.is_listing = !is_end
+        }
+        "code" => if !r.is_listing { r.mark("`") }
+        "td" | "th" => if is_end { r.out.push(" | ") }
+        "a" => if is_end { r.end_link() } else { r.begin_link(tag) }
+        _ => if BLOCKS.any({ one => one == plain }) { r.break_line(if plain == "tr" { 1 } else { 2 }) }
+    }
+}
+
+pub fn Reader.begin_link(mut r: Reader, tag: str) {
+    r.link = target_of(r.from, attribute(tag, "href") ?? "")
+    r.begin()
+    r.link_from = r.out.len()
+}
+
+/// Puts the address behind the words of a link. A link without words is left out.
+pub fn Reader.end_link(mut r: Reader) {
+    let .Some(target) = r.link.clone() else { return }
+    r.link = .None
+    if r.is_listing || r.link_from >= r.out.len() { return }
+    if r.out[r.link_from..].trim().is_empty() { return }
+    r.out.push(" <$target>")
+}
+
+/// Without space at the ends of lines, and with no more than one empty line at a time.
+priv fn tidy(text: str) -> str {
+    let out = ""
+    let empty: u64 = 0
+    for line in text.lines() {
+        let kept = line.trim_end()
+        if kept.is_empty() {
+            empty += 1
+            continue
+        }
+        if !out.is_empty() { out.push(if empty > 0 { "\n\n" } else { "\n" }) }
+        out.push(kept)
+        empty = 0
+    }
+    out
+}

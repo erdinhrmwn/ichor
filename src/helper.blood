@@ -26,7 +26,11 @@ priv const REPORT_NOW: str = "There is no time left. Report now what you know so
 priv const ABOUT_REPORT: str = "An agent reports. Check what matters in it before you build on it."
 
 @derive(std.Json)
-priv struct HelperArguments { task: str }
+priv struct HelperArguments {
+    /// What the person sees of it. Older conversations have none.
+    title: str = ""
+    task: str
+}
 
 /// What came of an agent.
 @derive(std.Json)
@@ -180,7 +184,14 @@ priv fn work_as_helper() -> u8
     }
     let helper = helper_for(order)
     let report = try {
-        provide { Stop.AtCtrlC, Person.OnPipe, Model.Live(move server), Outer.Nobody, Helpers.Nobody } {
+        provide {
+            Stop.AtCtrlC,
+            Person.OnPipe,
+            Model.Live(move server),
+            Outer.Nobody,
+            Helpers.Nobody,
+            Jobs.Nobody,
+        } {
             help(move helper, order.task)
         }
     } catch {
@@ -201,7 +212,18 @@ priv fn helper_for(order: Order) -> Session {
 
 /// Works on the question until there is a report.
 priv fn help(move h: Session, task: str) -> Report
-    needs { Model, Person, Stop, Outer, Helpers, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
+    needs {
+        Model,
+        Person,
+        Stop,
+        Outer,
+        Helpers,
+        Jobs,
+        std.sys.Fs,
+        std.sys.Process,
+        std.sys.Env,
+        std.sys.Clock,
+    }
 {
     h.begin(task)
     let is_last = false
@@ -213,11 +235,10 @@ priv fn help(move h: Session, task: str) -> Report
             .Ok(.Some(_)) => {}
             .Err(problem) => return h.report("It failed: ${words_of(problem)}")
         }
-        // One more answer for what was found until now.
         if is_last { return h.report("It ran out of time. Its last words: ${h.last_words()}") }
+        // Exactly one more answer for what was found until now, however many tokens that takes.
         is_last = true
-        h.limits.turns += 1
-        h.limits.tokens += HELPER_LIMITS.tokens
+        h.limits = Limits { turns: h.turns + 1, tokens: std.u64.MAX }
         h.hear(REPORT_NOW)
         continue()
     }

@@ -70,6 +70,7 @@ test "images are shown to the model, kept by name only, and secrets are none" {
         Stop.Never,
         Outer.Script,
         Helpers.Script,
+        Jobs.Script,
         Model.Script([look("a.png"), look("/shot.png"), says("A picture.")].to_vec()),
         Person.Willing,
     } {

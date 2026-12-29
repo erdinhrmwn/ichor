@@ -102,14 +102,16 @@ pub fn Voice.tell(mut v: Voice, theme: Theme, event: Event)
             say(checked_line(theme, command, is_passed, short_time(tenths)))
             if !is_passed { say(output_card(theme, output, end, screen_width())) }
         }
-        .HelpersBegin(tasks) => {
-            for task in tasks { say(noted(theme, "agent", fitting(task, screen_width() - MARGIN))) }
+        .HelpersBegin(titles) => {
+            for title in titles { say(noted(theme, "agent", fitting(title, screen_width() - MARGIN))) }
             v.work = .Some(.Helping)
             v.since = std.sys.Clock.now()
         }
         .Looks(about) => v.looks_at = about.clone()
-        .Reported { steps, tokens } => {
-            say(noted(theme, "agent", "reported after $steps answers, ${short_number(tokens)} tokens"))
+        .Reported { title, steps, tokens } => {
+            let cost = "  $steps answers, ${short_number(tokens)} tokens"
+            let room = screen_width() - std.num.min(MARGIN + cost.len(), screen_width())
+            say(noted(theme, "report", "${fitting(title, std.num.max(room, MARGIN))}$cost"))
         }
         .Served { name, about } => say(noted(theme, "server", "$name: $about"))
         .AllChecked => say("\n")

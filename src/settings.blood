@@ -7,6 +7,8 @@ pub struct Settings {
     pub shows_thoughts: bool = false
     /// Whether commands run in a sandbox.
     pub uses_sandbox: bool = false
+    /// Whether it asks once a day if there is a new version.
+    pub looks_for_updates: bool = true
 }
 
 /// A file that is damaged or missing means the settings from the beginning.
@@ -23,21 +25,23 @@ priv fn change_settings(theme: Theme) needs { std.sys.Fs, std.sys.Env, std.sys.S
         let now = settings()
         let thinking = if now.shows_thoughts { "shown, where the server sends it" } else { "hidden" }
         let sandbox = about_fence(now.uses_sandbox)
-        let names: Vec<str> = ["thinking"]
-        let abouts: Vec<str> = [thinking.clone()]
+        let updates = if now.looks_for_updates { "looks for new versions once a day" } else { "never looks" }
+        let names: Vec<str> = ["thinking", "updates"]
+        let abouts: Vec<str> = [thinking.clone(), updates.clone()]
         if has_sandbox() {
             names.push("sandbox")
             abouts.push(sandbox.clone())
         }
         let menu = Menu.with_abouts(names, abouts)
         let .Some(number) = choose(theme, "set", "Enter switches, Ctrl-C leaves", move menu) else {
-            say("\n${noted(theme, "thinking", thinking)}${noted(theme, "sandbox", sandbox)}")
+            say("\n${noted(theme, "thinking", thinking)}${noted(theme, "updates", updates)}")
+            if has_sandbox() { say(noted(theme, "sandbox", sandbox)) }
             return
         }
-        if number == 0 {
-            now.shows_thoughts = !now.shows_thoughts
-        } else {
-            now.uses_sandbox = !now.uses_sandbox
+        match number {
+            0 => now.shows_thoughts = !now.shows_thoughts
+            1 => now.looks_for_updates = !now.looks_for_updates
+            _ => now.uses_sandbox = !now.uses_sandbox
         }
         let file = settings_file()
         try {

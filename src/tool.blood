@@ -3,7 +3,18 @@ namespace ichor
 
 /// Something that an agent can do.
 @derive(Copy, Eq, Show)
-pub enum Tool { ReadFile, ListFiles, Search, EditFile, WriteFile, Run, ReadSkill, AskAgent }
+pub enum Tool {
+    ReadFile
+    ListFiles
+    Search
+    EditFile
+    WriteFile
+    Run
+    CheckCommand
+    ReadPage
+    ReadSkill
+    AskAgent
+}
 
 /// How far the effect of a tool goes.
 @derive(Copy, Eq, Show)
@@ -20,8 +31,9 @@ pub enum Reach {
 pub struct ToolError { pub why: str }
 
 /// All tools.
-pub const ALL_TOOLS: [Tool; 8] = [
-    .ReadFile, .ListFiles, .Search, .EditFile, .WriteFile, .Run, .ReadSkill, .AskAgent
+pub const ALL_TOOLS: [Tool; 10] = [
+    .ReadFile, .ListFiles, .Search, .EditFile, .WriteFile, .Run, .CheckCommand, .ReadPage, .ReadSkill
+    .AskAgent
 ]
 
 /// What comes back from a file.
@@ -33,8 +45,24 @@ priv const ABOUT_OLD: str =
     "old has to be exactly as in the file, without line numbers, and be there once, unless all is true."
 
 /// What comes back from a command, and what it can reach.
-priv const ABOUT_RUN: str =
-    "Run a shell command in the folder of the project. Returns its output and its exit status."
+priv const ABOUT_RUN: str = """
+    Run a shell command in the folder of the project. Returns its output and its exit status. It may take 3
+    minutes. Set background to true for one that does not end by itself, such as a server, and do not add an
+    & to it: it gets a number, and check_command shows what it writes, waits for more, or stops it.
+    """
+
+/// What comes back from the web.
+priv const ABOUT_PAGE: str = """
+    Read a page of the web as text, such as documentation, by its whole address. Links stand behind their
+    words. Long pages go on with from_line. Put nothing of the project or of the person into an address.
+    """
+
+/// What is asked about a command in the background.
+priv const ABOUT_CHECK: str = """
+    Look at a command that you started in the background, by its number: what it has written since the last
+    look, and whether it goes on. seconds waits so long for more, up to 60. stop ends it: do that when you do
+    not need it any longer, unless the person wants to go on using it.
+    """
 
 /// What else holds for one in the sandbox.
 priv const ABOUT_SANDBOX: str = """
@@ -51,11 +79,11 @@ pub fn about_commands(is_fenced: bool) -> (str, str) {
     }
     if !is_fenced { return (ABOUT_RUN, Tool.Run.schema()) }
     let more = if std.os.target() is .Linux {
-        " What it starts in the background ends with it, and /tmp is empty each time."
+        " /tmp is empty each time, and commands do not reach the servers of each other."
     } else {
         ""
     }
-    let schema = object_of("command", "${text("command")},\"internet\":{\"type\":\"boolean\"}")
+    let schema = object_of("command", "$RUN_PROPERTIES,${flag("internet")}")
     ("$ABOUT_RUN $ABOUT_SANDBOX$more", schema)
 }
 
@@ -63,7 +91,8 @@ pub fn about_commands(is_fenced: bool) -> (str, str) {
 priv const ABOUT_AGENT: str = """
     Only its report comes back, so that this conversation stays short. It reads and searches, changes nothing,
     and knows nothing of what was said here: write down all that it needs. Ask several at once, at most 4,
-    when their questions do not depend on each other. For one file or one search use the other tools.
+    when their questions do not depend on each other. title says in a few words what this one looks for, and
+    is different for each. For one file or one search use the other tools.
     """
 
 /// The name that the model uses.
@@ -75,6 +104,8 @@ pub fn Tool.name(t: Tool) -> str {
         .EditFile => "edit_file"
         .WriteFile => "write_file"
         .Run => "run"
+        .CheckCommand => "check_command"
+        .ReadPage => "read_page"
         .ReadSkill => "read_skill"
         .AskAgent => "ask_agent"
     }
@@ -83,7 +114,7 @@ pub fn Tool.name(t: Tool) -> str {
 /// How far its effect goes.
 pub fn Tool.reach(t: Tool) -> Reach {
     match t {
-        .ReadFile | .ListFiles | .Search | .ReadSkill | .AskAgent => .Looks
+        .ReadFile | .ListFiles | .Search | .ReadSkill | .AskAgent | .CheckCommand | .ReadPage => .Looks
         .EditFile | .WriteFile => .Changes
         .Run => .Starts
     }
@@ -100,6 +131,8 @@ pub fn Tool.about(t: Tool) -> str {
         .AskAgent => "Let an agent look something up in many files. $ABOUT_AGENT"
         .ReadSkill => "Read how to do something well, before you do it. file names another file of the skill."
         .Run => ABOUT_RUN
+        .CheckCommand => ABOUT_CHECK
+        .ReadPage => ABOUT_PAGE
     }
 }
 
@@ -114,11 +147,23 @@ pub fn Tool.schema(t: Tool) -> str {
             "${text("path")},${text("old")},${text("new")},\"all\":{\"type\":\"boolean\"}",
         )
         .WriteFile => object_of("path text", "${text("path")},${text("text")}")
-        .AskAgent => object_of("task", text("task"))
+        .AskAgent => object_of("title task", "${text("title")},${text("task")}")
         .ReadSkill => object_of("name", "${text("name")},${text("file")}")
-        .Run => object_of("command", text("command"))
+        .Run => object_of("command", RUN_PROPERTIES)
+        .ReadPage => object_of("url", "${text("url")},\"from_line\":{\"type\":\"integer\",\"minimum\":1}")
+        .CheckCommand => object_of(
+            "number",
+            "\"number\":{\"type\":\"integer\"},\"seconds\":{\"type\":\"integer\"},${flag("stop")}",
+        )
     }
 }
+
+/// What every command is given.
+priv const RUN_PROPERTIES: str =
+    "\"command\":{\"type\":\"string\"},\"background\":{\"type\":\"boolean\"}"
+
+/// A property that is true or false.
+priv fn flag(name: str) -> str { "\"$name\":{\"type\":\"boolean\"}" }
 
 /// A property that is a text.
 priv fn text(name: str) -> str { "\"$name\":{\"type\":\"string\"}" }

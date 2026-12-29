@@ -12,13 +12,13 @@ model behind a server that is compatible with OpenAI.
 You need macOS 15 on an Apple chip, [Linux](docs/start.md#linux) or [Windows](docs/start.md#windows), and a key for a server that is compatible with OpenAI.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.sh | sh
+curl -fsSL https://erdinhrmwn.github.io/ichor/install.sh | sh
 ```
 
-That puts it into `~/.local/bin`. Run it again to update. On Windows, in PowerShell:
+That puts it into `~/.local/bin`. Later, `ichor update` gets the newest version. On Windows, in PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.ps1 | iex
+irm https://erdinhrmwn.github.io/ichor/install.ps1 | iex
 ```
 
 Then start it in the folder of a project:
@@ -62,6 +62,9 @@ ICHOR_FROM="file://$PWD/dist" ./install.sh
 | `message.blood`, `model.blood` | the format of the messages, and the way to the server, by curl |
 | `tool.blood` | the tools as the model sees them |
 | `files.blood`, `find.blood`, `shell.blood` | what the tools do |
+| `jobs.blood` | commands that go on in the background |
+| `page.blood`, `html.blood` | pages of the web, and turning them into text |
+| `update.blood` | new versions of Ichor |
 | `guard.blood` | which files are allowed |
 | `voice.blood`, `card.blood` | what goes on while it works, and cards for changes and commands |
 | `markdown.blood` | answers in Markdown, as a terminal can show them |

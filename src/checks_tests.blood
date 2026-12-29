@@ -60,6 +60,7 @@ test "without a person no check is run, and nothing is remembered" {
         Stop.Never,
         Outer.Script,
         Helpers.Script,
+        Jobs.Script,
         Model.Script([write, says("Done.")].to_vec()),
         Person.OnlyChanges,
     } {

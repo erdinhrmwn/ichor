@@ -44,6 +44,7 @@ test "a tool of a server needs a yes, and is remembered for the project" {
         Stop.Never,
         Outer.Script,
         Helpers.Script,
+        Jobs.Script,
         Model.Script([ask.clone(), says("Found."), ask, says("Again.")].to_vec()),
         Person.Absent,
     } {

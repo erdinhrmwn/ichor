@@ -15,7 +15,7 @@ priv const SECRET_WORDS: [str; 8] = [
 ]
 
 @derive(std.Json)
-priv struct RunArguments { command: str, internet: bool = false }
+priv struct RunArguments { command: str, internet: bool = false, background: bool = false }
 
 priv fn run_command(folder: str, line: str, fence: Fence) -> str
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
@@ -45,9 +45,9 @@ priv fn run_timed(folder: str, line: str, fence: Fence) -> Done
     Done { output, end, tenths }
 }
 
-/// The output of a command, and how it ended.
-priv fn run_fenced(folder: str, line: str, fence: Fence) -> (str, str)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
+/// Starts a command with nothing to read, and with all that it writes in one pipe.
+priv fn spawn_fenced(folder: str, line: str, fence: Fence) -> std.sys.IoChild
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
     fails { ToolError }
 {
     let command = shell_with(folder, line, fence)?
@@ -59,19 +59,32 @@ priv fn run_fenced(folder: str, line: str, fence: Fence) -> (str, str)
         own_group: true
         ..std.sys.SpawnOptions.piped()
     }
-    let child = std.sys.spawn_io(command, how) catch {
+    std.sys.spawn_io(command, how) catch {
         std.sys.IoError { kind, .. } => fail ToolError { why: "it did not start: $kind" }
     }
+}
 
+priv fn words_of_exit(exit: std.sys.Exit) -> str {
+    match exit {
+        .Code(code) => "exit status $code"
+        .Signal(number) => "ended by signal $number"
+        .Unknown => "ended, and nobody knows how"
+    }
+}
+
+/// The output of a command, and how it ended.
+priv fn run_fenced(folder: str, line: str, fence: Fence) -> (str, str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
+    fails { ToolError }
+{
+    let child = spawn_fenced(folder, line, fence)?
     let written = std.bytes.Bytes.new()
     let end = watch(mut child, mut written)
     if end is .Exited(_) { let_go(move child) } else { std.sys.IoChild.abort(move child) }
 
     let output = middle_out(std.text.from_utf8_lossy(written.view_of()))
     match end {
-        .Exited(.Code(code)) => (output, "exit status $code")
-        .Exited(.Signal(number)) => (output, "ended by signal $number")
-        .Exited(.Unknown) => (output, "ended, and nobody knows how")
+        .Exited(exit) => (output, words_of_exit(exit))
         .TooMuch => (output, "stopped as it wrote too much")
         .TooLong => fail ToolError { why: "it took longer than $LONGEST_RUN seconds and was stopped" }
         .Stopped => fail ToolError { why: "the person stopped it" }

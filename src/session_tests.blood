@@ -14,7 +14,18 @@ pub layer Model.Script(move answers: Vec<Message>): Model {
 
 /// Takes on a task, and works on it until its end.
 pub fn Session.work(mut s: Session, task: str) -> Ending
-    needs { Model, Person, Stop, Outer, Helpers, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
+    needs {
+        Model,
+        Person,
+        Stop,
+        Outer,
+        Helpers,
+        Jobs,
+        std.sys.Fs,
+        std.sys.Process,
+        std.sys.Env,
+        std.sys.Clock,
+    }
     fails { ModelError }
 {
     s.begin(task)
@@ -36,6 +47,14 @@ pub layer Helpers.Script: Helpers {
         let used = Usage { prompt_tokens: 5, completion_tokens: 5 }
         [ Report { words: "looked at $task", used, steps: 1 } for task in tasks ]
     }
+}
+
+/// One command in the background, which writes a line and goes on until it is stopped.
+pub layer Jobs.Script: Jobs {
+    fn start(_folder: str, _line: str, _fence: Fence) -> u64 { 1 }
+    fn look(_number: u64) -> News { News { output: "listening", end: "" } }
+    fn stop(_number: u64) -> News { News { output: "", end: "stopped" } }
+    fn running() -> Vec<(u64, str)> { [] }
 }
 
 /// Says yes to everything.
@@ -93,6 +112,7 @@ test "a task is worked on until the assistant has nothing more to do" {
         Stop.Never,
         Outer.Script,
         Helpers.Script,
+        Jobs.Script,
         Model.Script(script.to_vec()),
         Person.Willing,
     } {
@@ -116,6 +136,7 @@ test "nothing changes when nobody allows it" {
         Stop.Never,
         Outer.Script,
         Helpers.Script,
+        Jobs.Script,
         Model.Script(script.to_vec()),
         Person.Absent,
     } {
@@ -138,6 +159,7 @@ test "a file is read before it is changed" {
         Stop.Never,
         Outer.Script,
         Helpers.Script,
+        Jobs.Script,
         Model.Script(script.to_vec()),
         Person.Willing,
     } {
@@ -160,6 +182,7 @@ test "a session has only the tools that it was given" {
         Stop.Never,
         Outer.Script,
         Helpers.Script,
+        Jobs.Script,
         Model.Script(script.to_vec()),
         Person.Willing,
     } {
@@ -186,6 +209,7 @@ test "what the assistant writes for a tool can be anything" {
         Stop.Never,
         Outer.Script,
         Helpers.Script,
+        Jobs.Script,
         Model.Script(script.to_vec()),
         Person.Willing,
     } {
@@ -208,6 +232,7 @@ test "a session stops at its limits" {
         Stop.Never,
         Outer.Script,
         Helpers.Script,
+        Jobs.Script,
         Model.Script(move script),
         Person.Willing,
     } {
@@ -241,6 +266,7 @@ test "a task that is stopped at a question ends there, with every call answered"
         Stop.Never,
         Outer.Script,
         Helpers.Script,
+        Jobs.Script,
         Model.Script([two_calls(), says("Never said.")].to_vec()),
         Person.Stopping,
     } {
@@ -261,6 +287,7 @@ test "after Ctrl-C nothing more is done" {
         Stop.Always,
         Outer.Script,
         Helpers.Script,
+        Jobs.Script,
         Model.Script([two_calls(), says("Never said.")].to_vec()),
         Person.Willing,
     } {
@@ -306,6 +333,7 @@ test "changes of the last task are taken back, but not what somebody did since" 
         Stop.Never,
         Outer.Script,
         Helpers.Script,
+        Jobs.Script,
         Model.Script(script.to_vec()),
         Person.Willing,
     } {
@@ -354,6 +382,7 @@ test "a conversation that is too long is summed up, and the task goes on" {
         Stop.Never,
         Outer.Script,
         Helpers.Script,
+        Jobs.Script,
         Model.Small(4),
         Person.Willing,
     } {
@@ -376,6 +405,7 @@ test "a refusal that a summary does not help is told" {
         Stop.Never,
         Outer.Script,
         Helpers.Script,
+        Jobs.Script,
         Model.Small(1),
         Person.Willing,
     } {
@@ -406,6 +436,7 @@ test "a session that only plans changes and runs nothing, and learns when that i
         Stop.Never,
         Outer.Script,
         Helpers.Script,
+        Jobs.Script,
         Model.Script(script.to_vec()),
         Person.Willing,
     } {
@@ -424,5 +455,54 @@ test "a session that only plans changes and runs nothing, and learns when that i
         assert std.sys.Fs.exists("/project/new.txt")?
         s.begin("More")
         assert s.messages[s.messages.len() - 1].words() == "More"
+    }
+}
+
+test "a session that has used its tokens can go on when it is extended" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Jobs.Script,
+        Model.Script([says("Hello.")]),
+        Person.Willing,
+    } {
+        let s = session()
+        s.used = Usage { prompt_tokens: 3_222_443, completion_tokens: 0 }
+        s.begin("Why?")
+        assert s.step()? == .Some(.OutOfTokens)
+        assert may_go_on(s)
+        s.extend()
+        assert s.step()? == .Some(.Answered("Hello."))
+    }
+}
+
+test "a command in the background is started, looked at and stopped" {
+    let script = [
+        calls("run", "{\"command\":\"serve\",\"background\":true}")
+        calls("check_command", "{\"number\":1,\"stop\":true}")
+        says("It works.")
+    ]
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Jobs.Script,
+        Model.Script(script.to_vec()),
+        Person.Willing,
+    } {
+        let s = session()
+        assert s.work("Try the server")? == .Answered("It works.")
+        let answers = [ message.words() for message in s.messages if message.role == .Tool ]
+        assert answers[0].starts_with("listening") && answers[0].ends_with("(number 1 goes on)")
+        assert answers[1] == "(nothing new)\n(stopped)"
     }
 }

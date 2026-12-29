@@ -11,6 +11,7 @@ A model can be wrong, and a file it reads can try to mislead it. So the limits b
 | Sending out an agent that only reads | No |
 | Changing or creating a file | Yes, and shows the difference |
 | Running a command | Yes, and shows all of it |
+| Reading a page of the web | Yes, once for each server that you allow for longer |
 | Using a tool of a tool server | Yes, and shows what it is given |
 | Starting a tool server that a project asks for | Yes. Return means no here |
 
@@ -22,11 +23,15 @@ Some answers last longer than once. `a` allows the same command until the sessio
 
 **Files.** Its own tools only touch the folder where you started it, and do not follow links out of it. The one exception is an image that you name yourself. They neither show nor change files that usually hold secrets, such as `.env` and private keys, and never edit `.git`.
 
-**Commands.** A command that you allow can do what you can. It can read your keys, change files anywhere, and use the internet. So your yes is what protects you: read a command before you give it. It ends after three minutes, or when you press Ctrl-C.
+**Commands.** A command that you allow can do what you can. It can read your keys, change files anywhere, and use the internet. So your yes is what protects you: read a command before you give it. It ends after three minutes, or when you press Ctrl-C. One that you allow in the background goes on until it is stopped or you leave.
+
+**Pages of the web.** An address can carry something out of your project, so look at it before you allow a server. Ichor sends no cookies and no passwords. What a page says is given to the model as data, but a page can still try to mislead it.
+
+**New versions.** Once a day Ichor asks GitHub which version is the newest, and sends nothing else. `/settings` turns that off.
 
 **Your key.** Ichor sends the key to your server and nowhere else. It never appears in the list of running programs, and is not in the environment of commands.
 
-**Costs.** A task ends after 60 answers of the model, and a session after two million tokens.
+**Costs.** A task ends after 60 answers of the model. When a session has used two million tokens, Ichor asks whether to go on. An agent that was sent out gets 25 answers or 400,000 tokens, and then one last answer for its report.
 
 ## The sandbox
 
@@ -44,6 +49,8 @@ Or turn it on for good in `/settings`. Take it for a project that somebody else 
 | Uses the internet | only after another yes, in every session |
 | Reads `.env`, `~/.ssh`, `~/.aws` and other places with keys | never |
 | Opens other apps | never |
+
+That is for commands. Pages of the web are asked for separately, as described above.
 
 It asks you first in there too. What you allow in the sandbox is not allowed without it.
 
@@ -85,5 +92,6 @@ All of this stays on your computer, in `~/.config/ichor`, readable only by you:
 | `projects/` | What you allowed in each project |
 | `.env` | The address of your server, and the key |
 | `models.json`, `settings.json` | The model you chose, and your settings |
+| `newest` | What GitHub said about the newest version |
 
 Delete a file there to forget it. The key is only in `.env`, as plain text. Any program that runs as you can read it, and so can a command that you allow. The sandbox hides it.

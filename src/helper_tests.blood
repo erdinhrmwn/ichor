@@ -17,6 +17,7 @@ test "agents that are asked at once all report, and more than a few are refused"
         Stop.Never,
         Outer.Script,
         Helpers.Script,
+        Jobs.Script,
         Model.Script([asks, says("Done.")].to_vec()),
         Person.Absent,
     } {
@@ -55,6 +56,7 @@ test "an agent that helps cannot write, and reports when its time is over" {
         Stop.Never,
         Outer.Nobody,
         Helpers.Nobody,
+        Jobs.Nobody,
         Model.Restless,
         Person.Willing,
     } {
@@ -79,4 +81,73 @@ test "what agents say to each other fits into one line" {
     let report = Report { words: "a\nb", used: Usage { prompt_tokens: 1 }, steps: 2 }
     let said = std.json.encode(HelperLine { report: .Some(report) })
     assert !said.contains("\n") && std.json.decode<HelperLine>(said)?.report is .Some(Report { steps: 2, .. })
+}
+
+/// Never has enough, and every answer takes a lot of tokens.
+priv layer Model.Greedy: Model {
+    fn complete(_request: Request) -> Reply {
+        let message = calls("list_files", "{}")
+        Reply { message, usage: Usage { prompt_tokens: 150_000, completion_tokens: 0 } }
+    }
+    fn offers() -> Vec<Offer> { [] }
+}
+
+test "an agent gets one answer more when its tokens are used up, and not as many again" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Nobody,
+        Helpers.Nobody,
+        Jobs.Nobody,
+        Model.Greedy,
+        Person.Willing,
+    } {
+        std.sys.Fs.make_dir_all("/project")?
+        let report = help(helper_for(an_order()), "Look for ever")
+        // Three answers reach the limit of 400 000, and the fourth is for the report.
+        assert report.steps == 4 && report.used.total() == 600_000
+    }
+}
+
+/// Writes down the titles of the agents.
+priv layer Person.Noting: Person needs { std.sys.Fs } {
+    fn allow(_question: Question) -> Verdict { .Yes }
+    fn tell(event: Event) {
+        match event {
+            .HelpersBegin(titles) => std.sys.write_text("/begun", std.text.join(titles, ",")) ?? ()
+            .Reported { title, .. } => {
+                let before = std.sys.Fs.read_text("/reported") ?? ""
+                std.sys.write_text("/reported", "$before$title,") ?? ()
+            }
+            _ => {}
+        }
+    }
+}
+
+test "a person sees by its title what each agent looks for, also when it reports" {
+    let both = calls("ask_agent", "{\"title\":\"the core\",\"task\":\"Read-only audit of the core\"}")
+    let second = calls("ask_agent", "{\"task\":\"Read-only audit of the rest\"}")
+    let more = second.calls()
+    more[0].id = "call_2"
+    both.tool_calls = .Some([both.calls()[0].clone(), more[0].clone()])
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Jobs.Script,
+        Model.Script([both, says("Done.")]),
+        Person.Noting,
+    } {
+        let s = session()
+        let _ = s.work("Audit it")?
+        assert std.sys.Fs.read_text("/begun")? == "the core,Read-only audit of the rest"
+        assert std.sys.Fs.read_text("/reported")? == "the core,Read-only audit of the rest,"
+    }
 }

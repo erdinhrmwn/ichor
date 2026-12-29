@@ -13,12 +13,16 @@ pub service Person {
 pub enum Question {
     /// Changing or making a file.
     Change(Change)
-    /// Running a command.
-    Start { command: str, fence: Fence }
+    /// Running a command, which may stay and go on in the background.
+    Start { command: str, fence: Fence, stays: bool }
     /// Starting a server for tools that the project names.
     StartServer { name: str, line: str }
     /// Using a tool of a server.
     UseServer { server: str, tool: str, arguments: str }
+    /// Reading a page of the web, and so telling its server the address.
+    Visit { url: str, host: str }
+    /// Going on although the session has used all the tokens that it may.
+    GoOn { used: u64, more: u64 }
     /// Running these after every change.
     Checks { commands: Vec<str>, fence: Fence }
 }
@@ -46,6 +50,8 @@ pub enum Work {
     Writing
     SummingUp
     Running
+    /// A page is fetched from the web.
+    Fetching
     /// Agents look something up.
     Helping
     /// A server for tools is started, which may have to be fetched first.
@@ -61,6 +67,7 @@ pub fn Work.words(w: Work) -> str {
         .Writing => "writing"
         .SummingUp => "summing up"
         .Running => "running"
+        .Fetching => "fetching the page"
         .Helping => "agents look around"
         .Starting => "starting the servers for tools"
         .Busy => "the server is busy, asking again soon"
@@ -93,12 +100,12 @@ pub enum Event {
     Checked { command: str, is_passed: bool, output: str, end: str, tenths: u64 }
     /// All checks have ended.
     AllChecked
-    /// Agents begin to look something up, each with its task.
+    /// Agents begin to look something up, each with its title.
     HelpersBegin(Vec<str>)
     /// What one of them looks at.
     Looks(str)
     /// One of them has reported.
-    Reported { steps: u64, tokens: u64 }
+    Reported { title: str, steps: u64, tokens: u64 }
     /// What became of a server for tools.
     Served { name: str, about: str }
     /// A tool could not do what it was asked.

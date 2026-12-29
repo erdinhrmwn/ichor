@@ -27,6 +27,7 @@ test "a summary takes the place of what was said" {
         Stop.Never,
         Outer.Script,
         Helpers.Script,
+        Jobs.Script,
         Model.Script(script.to_vec()),
         Person.Willing,
     } {
@@ -50,6 +51,7 @@ test "a conversation is kept, and goes on with all that was said" {
         Stop.Never,
         Outer.Script,
         Helpers.Script,
+        Jobs.Script,
         Model.Script([says("First."), says("Second.")].to_vec()),
         Person.Willing,
     } {

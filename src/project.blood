@@ -17,6 +17,8 @@ pub struct Project {
     pub servers: Vec<str> = []
     /// Tools of servers, such as `docs/search`.
     pub tools: Vec<str> = []
+    /// Servers of the web whose pages are read without asking, without `www.`.
+    pub hosts: Vec<str> = []
 }
 
 /// What is known of a project. A file that is damaged or missing only means that the person is asked again.
@@ -100,6 +102,10 @@ priv fn change_permissions(theme: Theme, mut project: Project)
             names.push(tool.clone())
             abouts.push("a tool of a server, used without asking")
         }
+        for host in project.hosts {
+            names.push(host.clone())
+            abouts.push("pages of this server are read without asking")
+        }
         if names.is_empty() {
             say(noted(theme, "allowed", "nothing without asking in this project"))
             return
@@ -113,6 +119,7 @@ priv fn change_permissions(theme: Theme, mut project: Project)
         project.checks = [ one.clone() for one in project.checks if one != gone ]
         project.servers = [ one.clone() for one in project.servers if one != gone ]
         project.tools = [ one.clone() for one in project.tools if one != gone ]
+        project.hosts = [ one.clone() for one in project.hosts if one != gone ]
         project.save() ?? ()
         say(noted(theme, "asks", gone))
         continue()

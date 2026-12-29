@@ -11,6 +11,7 @@ pub enum Command {
     Settings
     Permissions
     Servers
+    Running
     Status
     Undo
     Diff
@@ -18,9 +19,9 @@ pub enum Command {
     Exit
 }
 
-priv const COMMANDS: [Command; 13] = [
-    .Help, .New, .Resume, .Compact, .Model, .Settings, .Permissions, .Servers, .Status, .Undo, .Diff, .Init
-    .Exit
+priv const COMMANDS: [Command; 14] = [
+    .Help, .New, .Resume, .Compact, .Model, .Settings, .Permissions, .Servers, .Running, .Status, .Undo, .Diff
+    .Init, .Exit
 ]
 
 priv const KEYS: str = """
@@ -56,6 +57,7 @@ pub fn Command.name(c: Command) -> str {
         .Settings => "/settings"
         .Permissions => "/permissions"
         .Servers => "/mcp"
+        .Running => "/running"
         .Status => "/status"
         .Undo => "/undo"
         .Diff => "/diff"
@@ -74,6 +76,7 @@ pub fn Command.about(c: Command) -> str {
         .Settings => "what is shown while it works, and the sandbox"
         .Permissions => "what runs without asking in this project"
         .Servers => "servers for tools, and what they offer"
+        .Running => "commands that go on in the background, and stopping them"
         .Status => "server, model, folder and tokens so far"
         .Undo => "take back what the last task changed in files"
         .Diff => "what is different from the last commit"

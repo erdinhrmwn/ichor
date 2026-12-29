@@ -19,7 +19,7 @@ priv fn answer_in_script(question: Question) -> Verdict {
     match question {
         .Change(_) => .Yes
         .Start { fence, .. } | .Checks { fence, .. } => if fence == .Sandbox { .Yes } else { .No }
-        .StartServer { .. } | .UseServer { .. } => .No
+        .StartServer { .. } | .UseServer { .. } | .Visit { .. } | .GoOn { .. } => .No
     }
 }
 
@@ -41,6 +41,8 @@ priv fn short_name(tool: Tool) -> str {
         .Search => "search"
         .EditFile | .WriteFile => "change"
         .Run => "run"
+        .CheckCommand => "running"
+        .ReadPage => "page"
         .ReadSkill => "skill"
         .AskAgent => "agent"
     }
@@ -67,12 +69,12 @@ priv fn ask_person(theme: Theme, folder: str, question: Question) -> Verdict
             change_card(theme, change, folder, width),
             once.or("always, for all changes in this session", "a", .YesFromNowOn),
         )
-        .Start { command, fence } => {
+        .Start { command, fence, stays } => {
             let session = once.or("always, for this command in this session", "a", .YesFromNowOn)
             // In the sandbox the internet is asked for in every session.
             let is_kept = fence != .Online
             let all = if is_kept { session.or(IN_PROJECT, "p", .YesInProject) } else { session }
-            (command_card(theme, command, fence, width), all)
+            (command_card(theme, command, fence, stays, width), all)
         }
         .StartServer { name, line } => (
             server_card(theme, name, line, width),
@@ -81,6 +83,16 @@ priv fn ask_person(theme: Theme, folder: str, question: Question) -> Verdict
         .UseServer { server, tool, arguments } => {
             let session = once.or("always, for this tool in this session", "a", .YesFromNowOn)
             (outer_card(theme, server, tool, arguments, width), session.or(IN_PROJECT, "p", .YesInProject))
+        }
+        .Visit { url, host } => {
+            let session = once.or("always, for $host in this session", "a", .YesFromNowOn)
+            let project = session.or("always, for $host in this project", "p", .YesInProject)
+            (page_card(theme, url, host, width), project)
+        }
+        .GoOn { used, more } => {
+            let (so_far, further) = (short_number(used), short_number(more))
+            let words = "This session has used $so_far tokens. Going on allows $further more."
+            (noted_loud(theme, "limit", words), once)
         }
         .Checks { commands, fence } => (
             checks_card(theme, commands, fence, width),

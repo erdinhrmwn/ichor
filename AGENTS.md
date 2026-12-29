@@ -22,7 +22,7 @@ blood build ichor.main -o ichor           # ./ichor is ignored by Git
   tests too. A new top-level name must not clash with one elsewhere.
 - `main` picks the layers, `talk` in `conversation.blood` loops over tasks, `Session.step` asks the model once and
   does its tool calls. A `Session` shares nothing with others.
-- The outside is behind services: `Model`, `Person`, `Stop`, `Outer` (servers for tools), `Helpers` (other agents), and those of
+- The outside is behind services: `Model`, `Person`, `Stop`, `Outer` (servers for tools), `Helpers` (other agents), `Jobs` (commands in the background), and those of
   `std.sys`. Functions name what they use in `needs { … }` and how they fail in `fails { … }`.
 - A new tool: the enum, `ALL_TOOLS` and each `match` in `tool.blood`, `Session.use_tool`, `short_name` in
   `terminal.blood`.
@@ -40,6 +40,7 @@ blood build ichor.main -o ichor           # ./ichor is ignored by Git
 - Text from a model, file, command or server passes `visible` before it is on the screen.
 - The key reaches curl by stdin, never as an argument, and is in no `ModelError`. Commands get
   `clean_environment()`.
+- A page is fetched only from a server that got a yes. One that leads elsewhere is not followed.
 - HTTPS goes by way of `/usr/bin/curl` on purpose, as nobody has audited the TLS of Blood yet.
 - Fields added to `Record` need a default, as `tasks` has, or sessions kept earlier are left out without a word.
 
@@ -58,4 +59,4 @@ blood build ichor.main -o ichor           # ./ichor is ignored by Git
 
 - In `src/<file>_tests.blood`, named as a sentence about behaviour: `test "a link does not lead out of the project"`.
 - No real disk, clock or process: `provide { std.sys.MemFs, std.sys.Process.Test, … }`. `session_tests.blood` has
-  `Model.Script` (answers in order), `Person.Willing`, `Stop.Never`, `Outer.Script` and `Helpers.Script`; `Person.Absent` says no to all.
+  `Model.Script` (answers in order), `Person.Willing`, `Stop.Never`, `Outer.Script`, `Helpers.Script` and `Jobs.Script`; `Person.Absent` says no to all.

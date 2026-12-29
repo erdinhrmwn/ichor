@@ -2,13 +2,14 @@
 namespace ichor
 
 /// The same as in `package.blood`: `tools/release.sh` makes sure of that.
-priv const VERSION: str = "0.5.0"
+priv const VERSION: str = "0.6.0"
 
 priv const HELP: str = """
     Ichor, a coding agent for the terminal.
 
     Usage: ichor [--sandbox] [--yes] [--model NAME] [TASK]
            ichor setup
+           ichor update
            ichor --version
 
     Without a task it asks for one, and for the next when that is done. It works in the folder where it is
@@ -25,6 +26,8 @@ priv const HELP: str = """
 
     setup asks for your server and the key for it, and keeps both in ~/.config/ichor/.env. It also runs
     by itself the first time.
+
+    update gets the newest version. Ichor looks once a day whether there is one, unless /settings says no.
 
     Settings in the environment, which count before that:
       ICHOR_ENDPOINT   A server that is compatible with OpenAI, such as https://api.example.com/v1.
@@ -52,7 +55,11 @@ pub fn main() -> u8 {
         if args.len() == 1 && args[0] == "setup" {
             return if set_up(theme_for(std.sys.Stdio.is_tty(1))).is_some() { 0 } else { 1 }
         }
+        if args.len() == 1 && args[0] == "update" { return update() }
         if args.len() == 1 && args[0] == HELPER_OPTION { return work_as_helper() }
+        if args.len() == 1 && args[0] == KEEPER_OPTION {
+            provide { std.tasks.PoolTasks } { return work_as_keeper() }
+        }
         let is_script = false
         let wanted = ""
         let is_fenced = settings().uses_sandbox && has_sandbox()
@@ -93,14 +100,17 @@ pub fn main() -> u8 {
                     Person.InScript(theme),
                     Model.Live(server.clone()),
                     Helpers.Live(move server),
+                    Jobs.Live,
                     Outer.Live,
                 } { work_at(mut desk, task, wanted) }
             } else {
+                look_for_update()
                 provide {
                     Stop.AtCtrlC,
                     Person.AtTerminal(theme, folder),
                     Model.Live(server.clone()),
                     Helpers.Live(move server),
+                    Jobs.Live,
                     Outer.Live,
                 } { work_at(mut desk, task, wanted) }
             }
@@ -118,6 +128,7 @@ priv fn work_at(mut desk: Desk, task: str, wanted: str) -> u8
         Stop,
         Outer,
         Helpers,
+        Jobs,
         std.sys.Fs,
         std.sys.Process,
         std.sys.Env,
@@ -135,11 +146,15 @@ priv fn work_at(mut desk: Desk, task: str, wanted: str) -> u8
 }
 
 /// The first card: who it is, and where it works with what.
-priv fn greeting(desk: Desk, session: Session) -> str needs { std.sys.Fs, std.sys.Tty } {
+priv fn greeting(desk: Desk, session: Session) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Tty } {
     let theme = desk.theme.clone()
     let name = "${theme.quiet}╭─${theme.plain} ${theme.label} ICHOR ${theme.plain}"
-    let about = card_body(theme, facts(theme, desk, session).lines(), screen_width())
-    "\n$name\n$about${card_end(theme, "")}"
+    let about = facts(theme, desk, session)
+    if newer_version() is .Some(version) {
+        about.push(noted_loud(theme, "new", "$version is there: ichor update"))
+    }
+    let body = card_body(theme, about.lines(), screen_width())
+    "\n$name\n$body${card_end(theme, "")}"
 }
 
 /// The folder where it was started. Not all of the computer, and not all that belongs to the person.

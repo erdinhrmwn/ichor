@@ -53,6 +53,7 @@ priv fn talk(mut session: Session, task: str, mut desk: Desk) -> u8
         Stop,
         Outer,
         Helpers,
+        Jobs,
         std.sys.Fs,
         std.sys.Process,
         std.sys.Env,
@@ -109,6 +110,7 @@ priv fn do_task(mut session: Session, task: str, beside: str, mut desk: Desk) ->
         Stop,
         Outer,
         Helpers,
+        Jobs,
         std.sys.Fs,
         std.sys.Process,
         std.sys.Env,
@@ -127,6 +129,10 @@ priv fn do_task(mut session: Session, task: str, beside: str, mut desk: Desk) ->
         // Before each step, so that a closed terminal costs no more than one of them.
         keep(desk.began, session.record()) ?? ()
         ending = try session.step()
+        if ending is .Ok(.Some(.OutOfTokens)) && may_go_on(session) {
+            session.extend()
+            ending = .Ok(.None)
+        }
     }
     keep(desk.began, session.record()) catch {
         std.sys.IoError { kind, .. } => {
@@ -147,9 +153,17 @@ priv fn do_task(mut session: Session, task: str, beside: str, mut desk: Desk) ->
             STOPPED
         }
         .Ok(.Some(.OutOfTurns)) => complain("stopped after ${session.limits.turns} turns")
-        .Ok(.Some(.OutOfTokens)) => complain("stopped after ${session.used.total()} tokens")
+        .Ok(.Some(.OutOfTokens)) => complain(
+            "stopped: this session has used ${short_number(session.used.total())} tokens, which is its limit",
+        )
         .Ok(.None) => 0
     }
+}
+
+/// Whether the person wants to go on beyond the limit.
+priv fn may_go_on(session: Session) -> bool needs { Person } {
+    let question = Question.GoOn { used: session.used.total(), more: TOKENS_AT_ONCE }
+    Person.allow(question) == .Yes
 }
 
 /// Starts the servers for tools, once in every run of the program. Those that a project names need a yes.
@@ -208,6 +222,7 @@ priv fn do_command(command: Command, mut session: Session, mut desk: Desk)
         Stop,
         Outer,
         Helpers,
+        Jobs,
         std.sys.Fs,
         std.sys.Process,
         std.sys.Env,
@@ -250,6 +265,7 @@ priv fn do_command(command: Command, mut session: Session, mut desk: Desk)
             start_servers(mut session, mut desk)
             say("\n${server_list(theme, session.outer)}")
         }
+        .Running => show_jobs(theme)
         .Permissions => change_permissions(theme, mut session.project)
         .Undo => undo(mut session, desk)
         .Diff => show_difference(desk)
@@ -261,9 +277,11 @@ priv fn do_command(command: Command, mut session: Session, mut desk: Desk)
 }
 
 /// The line below the frame where the person writes.
-priv fn status_of(desk: Desk, session: Session) -> str needs { std.sys.Env } {
+priv fn status_of(desk: Desk, session: Session) -> str needs { Jobs, std.sys.Env } {
     let parts: Vec<str> = [session.model_name()]
     if session.room() > 0 { parts.push("context ${gauge(session.in_context(), session.room())}") }
+    let running = Jobs.running().len()
+    if running > 0 { parts.push("$running running") }
     if session.used.total() > 0 { parts.push("${short_number(session.used.total())} tokens") }
     parts.push("/ commands  @ files")
     // Last, as it can be long, and what does not fit is cut off.

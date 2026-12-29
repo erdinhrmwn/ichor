@@ -15,7 +15,7 @@ You also need a server that is compatible with OpenAI.
 On macOS and Linux. [On Windows](#windows) it is another command.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.sh | sh
+curl -fsSL https://erdinhrmwn.github.io/ichor/install.sh | sh
 ```
 
 That puts one program, `ichor`, into `~/.local/bin`. If your shell does not look there yet, the script shows you the line to add to `~/.zshrc`. It changes none of your files itself.
@@ -23,10 +23,10 @@ That puts one program, `ichor`, into `~/.local/bin`. If your shell does not look
 You can [read the script](https://github.com/erdinhrmwn/ichor/blob/main/install.sh) before you run it. To install to another folder, name it:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.sh | ICHOR_BIN="$HOME/bin" sh
+curl -fsSL https://erdinhrmwn.github.io/ichor/install.sh | ICHOR_BIN="$HOME/bin" sh
 ```
 
-To update, run the first command again. To remove Ichor, delete `~/.local/bin/ichor`. Your settings and conversations are in `~/.config/ichor`.
+To update, run `ichor update`. Ichor tells you when there is a new version. To remove Ichor, delete `~/.local/bin/ichor`. Your settings and conversations are in `~/.config/ichor`.
 
 ### Linux
 
@@ -51,7 +51,7 @@ sudo apparmor_parser -r /etc/apparmor.d/bwrap
 In PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.ps1 | iex
+irm https://erdinhrmwn.github.io/ichor/install.ps1 | iex
 ```
 
 That puts `ichor.exe` into `%LOCALAPPDATA%\Programs\Ichor`, and adds the folder to your `PATH`. Open a new terminal afterwards. [Windows Terminal](https://aka.ms/terminal) shows Ichor best.

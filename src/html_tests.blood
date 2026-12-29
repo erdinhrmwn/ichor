@@ -1,0 +1,96 @@
+namespace ichor
+
+priv fn page_in(html: str) -> str {
+    let from = Address { scheme: "https", host: "docs.example.com", path: "/guide/start.html" }
+    text_of_html(html, from)
+}
+
+test "a page keeps what is for reading, and loses what is for browsers" {
+    let html = """
+        <!doctype html><html><head><title>Guide &amp; more</title><style>p > a { x: "<p>" }</style></head>
+        <body><nav><ul><li><a href="/">Home</a></li></ul></nav>
+        <main><h1>Start</h1><p>First, <b>install</b> it:<br>then run <code>app</code>.</p>
+        <script>if (1 < 2) { document.write("</p>") }</script>
+        <pre><code>a &lt; b
+          c</code></pre>
+        <ul><li>one</li><li>two&nbsp;words</li></ul>
+        <table><tr><th>Name</th><td>Ada</td></tr></table>
+        <p>1 < 2 &mdash; see <a class="x" href='next.html#top'>the next page</a>
+        and <a href="mailto:a@b.c">write</a></p></main><footer>Imprint</footer></body></html>
+        """
+    let text = page_in(html)
+    let wanted = """
+        Guide & more
+
+        # Start
+
+        First, install it:
+        then run `app`.
+
+        ```
+        a < b
+          c
+        ```
+
+        - one
+        - two words
+
+        Name | Ada |
+
+        1 < 2 — see the next page <https://docs.example.com/guide/next.html> and write
+        """
+    assert text == wanted.trim()
+}
+
+test "damaged HTML gives some text, and never ends in an error" {
+    for html in [
+        "", "<", "<p", "a < b", "<p title=\"open>text", "<script>never ends", "<!-- never", "</p></p>é<é"
+    ] {
+        let _ = page_in(html)
+    }
+    assert page_in("<P>Größe</P><DIV>é</DIV>") == "Größe\n\né"
+    assert page_in("<main><main>a</main>b</main>c") == "a\n\nb"
+}
+
+test "an address is taken only when everybody reads it the same way" {
+    let good = address_in("https://Docs.Example.com:8443?q=1#part")?
+    assert good.whole() == "https://docs.example.com:8443/?q=1" && good.host == "docs.example.com:8443"
+    for url in [
+        "ftp://a.b/", "file:///etc/passwd", "https://", "https://good.com@evil.com/", "https://a.b/ c"
+        "https://a.b/\nurl = \"x\"", "https://a.b\\@c.d/", "https://é.com/"
+    ] {
+        assert (try address_in(url)).is_err()
+    }
+}
+
+test "a yes for one server is none for another, nor without encryption" {
+    let first = address_in("https://www.example.com/a")?
+    assert is_same_server(first, address_in("https://example.com/b")?)
+    for url in ["http://example.com/a", "https://example.com:444/a", "https://example.com.evil.org/a"] {
+        assert !is_same_server(first, address_in(url)?)
+    }
+}
+
+test "links lead where a browser would go" {
+    let from = Address { scheme: "https", host: "a.b", path: "/docs/page?x=1" }
+    let cases = [
+        ("next", "https://a.b/docs/next"), ("../up/", "https://a.b/up/"), ("/top", "https://a.b/top")
+        ("//c.d/e", "https://c.d/e"), ("http://c.d", "http://c.d"), ("?y=2", "https://a.b/docs/page?y=2")
+    ]
+    for (link, target) in cases { assert target_of(from, link) == .Some(target.clone()) }
+    for link in ["#part", "", "javascript:alert(1)"] { assert target_of(from, link).is_none() }
+}
+
+test "what curl says of an answer is taken apart" {
+    let got = got_in("line\n\n302\ttext/HTML; charset=utf-8\thttps://a.b/c")
+    assert got.status == 302 && got.kind == "text/html; charset=utf-8"
+    assert got.leads_to == "https://a.b/c" && got.body == "line\n"
+    assert got_in("\n000").status == 0
+}
+
+test "a long page is read in parts" {
+    let page = Page { url: "https://a.b/", text: "x\n".repeat(20_000) }
+    let first = part_of_page(page, 1)?
+    assert first.contains("go on with from_line") && first.contains(PAGE_IS_DATA)
+    assert (try part_of_page(page, 20_001)).is_err()
+}

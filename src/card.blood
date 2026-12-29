@@ -61,7 +61,7 @@ priv fn broken(row: str, width: u64) -> Vec<str> {
 }
 
 /// A command, before it is run.
-priv fn command_card(theme: Theme, command: str, fence: Fence, width: u64) -> str {
+priv fn command_card(theme: Theme, command: str, fence: Fence, stays: bool, width: u64) -> str {
     let lexer = syntax.start("sh")
     let rows = [ tinted(theme, mut lexer, visible(line)) for line in command.lines() ]
     let place = match fence {
@@ -69,7 +69,8 @@ priv fn command_card(theme: Theme, command: str, fence: Fence, width: u64) -> st
         .Sandbox => "in the sandbox"
         .Online => "in the sandbox, with internet"
     }
-    let out = card_top(theme, "run", place)
+    let where_to = if stays { "in the background  $place" } else { place }
+    let out = card_top(theme, "run", where_to.trim())
     out.push(card_body(theme, rows, width))
     if fence == .Online {
         let warning = "${theme.accent}It can fetch from the internet, and send there.${theme.plain}"
@@ -92,6 +93,13 @@ priv fn outer_card(theme: Theme, server: str, tool: str, arguments: str, width: 
     let given = std.json.format_pretty(arguments) ?? arguments
     let rows = [ tinted(theme, mut lexer, visible(line)) for line in given.lines() ]
     "\n${card_top(theme, "use", "$tool of $server")}${card_body(theme, rows, width)}${card_end(theme, "")}"
+}
+
+/// A page that would be read.
+priv fn page_card(theme: Theme, url: str, host: str, width: u64) -> str {
+    let warning = "${theme.accent}$host gets to see this address.${theme.plain}"
+    let body = card_body(theme, [visible(url), warning], width)
+    "\n${card_top(theme, "read", "a page of the web")}$body${card_end(theme, "")}"
 }
 
 /// Commands that would run after every change.

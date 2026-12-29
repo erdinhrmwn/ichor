@@ -1,0 +1,353 @@
+/// Commands that go on in the background, such as the server of a web project.
+///
+/// Each has a keeper: Ichor starts itself again with `--keep`, and that program runs the command. It reads
+/// all that the command writes, so that this never gets stuck, and says it when it is asked. When its own
+/// input ends, it ends the command as well. So nothing is left running, however Ichor itself has ended.
+namespace ichor
+
+/// So many can go on at once.
+priv const MOST_JOBS: u64 = 8
+/// Of what a command wrote and nobody has looked at yet, this much is kept: the latest.
+priv const KEPT_OUTPUT: u64 = 200_000
+/// Seconds that a new command is watched, as many fail at once.
+priv const FIRST_LOOK: u64 = 3
+/// Seconds that somebody can wait for more.
+priv const LONGEST_LOOK: u64 = 60
+/// Seconds that a keeper gets to answer, and to end.
+priv const KEEPER_PATIENCE: u64 = 5
+
+/// How Ichor is told that it is a keeper.
+priv const KEEPER_OPTION: str = "--keep"
+
+/// What a command has written since the last look, and how it ended, if it has.
+@derive(std.Json)
+pub struct News { pub output: str = "", pub end: str = "" }
+
+/// Commands in the background. They end when the program does.
+pub service Jobs {
+    /// Starts one, and gives its number.
+    fn start(folder: str, line: str, fence: Fence) -> u64 fails { ToolError }
+    fn look(number: u64) -> News fails { ToolError }
+    fn stop(number: u64) -> News fails { ToolError }
+    /// Those that go on, as their numbers and lines.
+    fn running() -> Vec<(u64, str)>
+}
+
+/// What a keeper is told first, in one line.
+@derive(std.Json)
+priv struct KeeperOrder { folder: str, line: str, fence: str }
+
+priv const LOOK: str = "look"
+/// Only asks whether it goes on, and leaves the output for later.
+priv const PEEK: str = "peek"
+priv const STOP: str = "stop"
+
+/// A command with its keeper.
+priv linear struct Job {
+    number: u64
+    line: str
+    child: std.sys.IoChild
+    rest: std.bytes.Bytes
+    is_over: bool
+}
+
+priv linear struct HeldJobs { jobs: Vec<Job> }
+
+pub layer Jobs.Live: Jobs needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let held: std.sync.Mutex<HeldJobs> = no_jobs()
+    defer end_jobs(move held)
+
+    fn start(folder: str, line: str, fence: Fence) -> u64 fails { ToolError } {
+        std.sync.Mutex.with(held) { mut h =>
+            if running_in(mut h).len() >= MOST_JOBS {
+                fail ToolError { why: "$MOST_JOBS commands run in the background already: stop one first" }
+            }
+            let number = h.jobs.len_linear() + 1
+            h.jobs.push_linear(start_job(number, folder, line, fence)?)
+            number
+        }
+    }
+    fn look(number: u64) -> News fails { ToolError } {
+        std.sync.Mutex.with(held) { mut h =>
+            check_number(h.jobs.len_linear(), number)?
+            h.jobs[number - 1].ask(LOOK)?
+        }
+    }
+    fn stop(number: u64) -> News fails { ToolError } {
+        std.sync.Mutex.with(held) { mut h =>
+            check_number(h.jobs.len_linear(), number)?
+            let news = h.jobs[number - 1].ask(STOP)?
+            h.jobs[number - 1].is_over = true
+            news
+        }
+    }
+    fn running() -> Vec<(u64, str)> { std.sync.Mutex.with(held) { mut h => running_in(mut h) } }
+}
+
+/// For agents that only look around.
+pub layer Jobs.Nobody: Jobs {
+    fn start(_folder: str, _line: str, _fence: Fence) -> u64 fails { ToolError } {
+        fail ToolError { why: "nothing runs in the background here" }
+    }
+    fn look(_number: u64) -> News fails { ToolError } { fail no_such_job() }
+    fn stop(_number: u64) -> News fails { ToolError } { fail no_such_job() }
+    fn running() -> Vec<(u64, str)> { [] }
+}
+
+priv fn no_such_job() -> ToolError { ToolError { why: "there is no command with this number" } }
+
+priv fn check_number(count: u64, number: u64) fails { ToolError } {
+    if number == 0 || number > count { fail no_such_job() }
+}
+
+priv fn no_jobs() -> std.sync.Mutex<HeldJobs> {
+    std.sync.Mutex.new(HeldJobs { jobs: Vec.new_linear<Job>() })
+}
+
+priv fn running_in(mut held: HeldJobs) -> Vec<(u64, str)> needs { std.sys.Clock } {
+    let out: Vec<(u64, str)> = []
+    for i in 0..held.jobs.len_linear() {
+        if held.jobs[i].is_over { continue }
+        let has_ended = match try held.jobs[i].ask(PEEK) {
+            .Ok(news) => !news.end.is_empty()
+            .Err(_) => true
+        }
+        if has_ended { continue }
+        out.push((held.jobs[i].number, held.jobs[i].line.clone()))
+    }
+    out
+}
+
+priv fn start_job(number: u64, folder: str, line: str, fence: Fence) -> Job
+    needs { std.sys.Process, std.sys.Env }
+    fails { ToolError }
+{
+    let order = KeeperOrder { folder: folder.clone(), line: line.clone(), fence: fence.name() }
+    let child = try {
+        let command = std.sys.command(std.sys.Process.self_path()?)
+        std.sys.arg(mut command, KEEPER_OPTION)
+        command.cwd = folder.clone()
+        command.env = .Some(clean_environment())
+        let how = std.sys.SpawnOptions { stderr: .Null, own_group: true, ..std.sys.SpawnOptions.piped() }
+        std.sys.spawn_io(command, how)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail ToolError { why: "it did not start: $kind" }
+    }
+    // When it has ended already, the first look finds out.
+    child.write_all("${std.json.encode(order)}\n") ?? ()
+    Job { number, line: line.clone(), child: move child, rest: std.bytes.Bytes.new(), is_over: false }
+}
+
+/// Says something to the keeper, and waits for its answer.
+pub fn Job.ask(mut j: Job, what: str) -> News needs { std.sys.Clock } fails { ToolError } {
+    if j.is_over { fail ToolError { why: "this command has been stopped" } }
+    let ended = ToolError { why: "this command cannot be reached any longer" }
+    j.child.write_all("$what\n") catch { std.sys.IoError { .. } => fail ended.clone() }
+    let last = std.sys.Clock.now() + KEEPER_PATIENCE * 1_000_000_000
+    loop () {
+        if take_line(mut j.rest) is .Some(line) { return std.json.decode<News>(line) ?? News {} }
+        if std.sys.Clock.now() > last { fail ended }
+        let count = j.child.read_stdout_within(mut j.rest, GLANCE) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => 1
+            std.sys.IoError { .. } => 0
+        }
+        if count == 0 { fail ended }
+        continue()
+    }
+}
+
+/// Ends all of them at once, and then gives each keeper a moment to clean up.
+priv fn end_jobs(move held: std.sync.Mutex<HeldJobs>) needs { std.sys.Process } {
+    let HeldJobs { jobs } = std.sync.Mutex.into_inner(move held)
+    for i in 0..jobs.len_linear() { jobs[i].child.close_stdin() }
+    jobs.drain_with { move job =>
+        let Job { child, .. } = move job
+        let _ = child.wait_within(KEEPER_PATIENCE * 1_000_000_000) ?? .None
+        std.sys.IoChild.abort(move child)
+    }
+}
+
+pub fn Fence.name(f: Fence) -> str {
+    match f {
+        .Open => "open"
+        .Sandbox => "sandbox"
+        .Online => "online"
+    }
+}
+
+/// The one with this name. What is not known gets the most around it.
+priv fn fence_named(name: str) -> Fence {
+    match name {
+        "open" => .Open
+        "online" => .Online
+        _ => .Sandbox
+    }
+}
+
+/// All that a keeper does: runs the command, reads what it writes, and answers.
+priv fn work_as_keeper() -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+{
+    let line = read_line_of(LONGEST_ORDER) ?? ""
+    let order = std.json.decode<KeeperOrder>(line) catch { std.json.Bad { .. } => return 1 }
+    let started = try spawn_fenced(order.folder, order.line, fence_named(order.fence))
+    let asked: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+    let is_open: std.sync.Atomic<bool> = std.sync.Atomic.new(true)
+    scope {
+        // Waiting for a word blocks, and the output has to be read all the same.
+        let listening = fork { hear_orders(asked, is_open) }
+        match move started {
+            .Ok(child) => keep_running(move child, asked, is_open)
+            .Err(ToolError { why }) => refuse_all(why, asked, is_open)
+        }
+        std.tasks.Task.join_ok(move listening)
+    }
+    let _ = std.sync.Mutex.into_inner(move asked)
+    0
+}
+
+/// Takes down what is asked, until there is nobody to ask any more.
+priv fn hear_orders(asked: std.sync.Mutex<Vec<str>>, is_open: std.sync.Atomic<bool>) needs { std.sys.Stdio } {
+    while read_line_of(LONGEST_ORDER) is .Some(line) {
+        std.sync.Mutex.with(asked) { mut all => all.push(line.clone()) }
+        if line == STOP { break }
+    }
+    is_open.store(false, .SeqCst)
+}
+
+priv fn next_order(asked: std.sync.Mutex<Vec<str>>) -> Option<str> {
+    std.sync.Mutex.with(asked) { mut all =>
+        if all.is_empty() { return .None }
+        let first = all[0].clone()
+        all = all.slice(1, all.len())
+        .Some(first)
+    }
+}
+
+/// For a command that did not start: every answer says why.
+priv fn refuse_all(why: str, asked: std.sync.Mutex<Vec<str>>, is_open: std.sync.Atomic<bool>)
+    needs { std.sys.Stdio, std.sys.Clock }
+{
+    loop () {
+        let is_last = !is_open.load(.SeqCst)
+        while next_order(asked).is_some() { answer_with(News { output: "", end: "did not start: $why" }) }
+        if is_last { return }
+        std.time.sleep(std.time.nanos(GLANCE))
+        continue()
+    }
+}
+
+priv fn keep_running(
+    move child: std.sys.IoChild,
+    asked: std.sync.Mutex<Vec<str>>,
+    is_open: std.sync.Atomic<bool>,
+)
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Clock }
+{
+    let written = std.bytes.Bytes.new()
+    let lost: u64 = 0
+    let is_writing = true
+    let end = ""
+    loop () {
+        let is_last = !is_open.load(.SeqCst)
+        if is_writing {
+            let is_quiet = false
+            let count = child.read_stdout_within(mut written, GLANCE) catch {
+                std.sys.IoError { kind, .. } => {
+                    is_quiet = kind == .TimedOut
+                    0
+                }
+            }
+            is_writing = count > 0 || is_quiet
+        } else {
+            std.time.sleep(std.time.nanos(GLANCE))
+        }
+        if end.is_empty() && (child.wait_within(0) ?? .Some(.Unknown)) is .Some(exit) {
+            while (child.read_stdout_within(mut written, 0) ?? 0) > 0 {}
+            end = words_of_exit(exit)
+        }
+        if written.len() > 2 * KEPT_OUTPUT {
+            let from = written.len() - KEPT_OUTPUT
+            lost += from
+            let latest = std.bytes.Bytes.new()
+            latest.push_bytes(written.view_of()[from..])
+            written = latest
+        }
+        while next_order(asked) is .Some(order) {
+            if order == PEEK {
+                answer_with(News { output: "", end: end.clone() })
+                continue
+            }
+            let before = if lost > 0 { "(… $lost bytes left out …)\n" } else { "" }
+            // As it is, with its last line break: more may follow, and is put behind it.
+            let words = std.text.from_utf8_lossy(written.view_of())
+            let is_short = words.len() <= SHOWN_START + SHOWN_END
+            let output = "$before${if is_short { words } else { middle_out(words) }}"
+            if order == STOP && end.is_empty() { end = "stopped" }
+            answer_with(News { output, end: end.clone() })
+            written.clear()
+            lost = 0
+        }
+        if is_last { break }
+        continue()
+    }
+    std.sys.IoChild.abort(move child)
+}
+
+priv fn answer_with(news: News) needs { std.sys.Stdio } { say("${std.json.encode(news)}\n") }
+
+@derive(Copy, std.Json)
+priv struct CheckArguments { number: u64, seconds: u64 = 0, stop: bool = false }
+
+/// What a command in the background has written, after waiting for more if that is wanted.
+priv fn check_job(given: CheckArguments) -> str
+    needs { Jobs, Stop, Person, std.sys.Clock }
+    fails { ToolError }
+{
+    if given.stop { return words_of_news(given.number, Jobs.stop(given.number)?) }
+    words_of_news(given.number, follow(given.number, std.num.min(given.seconds, LONGEST_LOOK))?)
+}
+
+/// Collects what it writes until it ends, the time is over, or the person has enough.
+priv fn follow(number: u64, seconds: u64) -> News
+    needs { Jobs, Stop, Person, std.sys.Clock }
+    fails { ToolError }
+{
+    let last = std.sys.Clock.now() + seconds * 1_000_000_000
+    let all = Jobs.look(number)?
+    while all.end.is_empty() && std.sys.Clock.now() < last && !Stop.is_asked() {
+        Person.tell(.Passes)
+        std.time.sleep(std.time.nanos(GLANCE))
+        let more = Jobs.look(number)?
+        all.output.push(more.output)
+        all.end = more.end
+    }
+    all
+}
+
+priv fn words_of_news(number: u64, news: News) -> str {
+    let output = if news.output.trim().is_empty() { "(nothing new)" } else { news.output.trim() }
+    if news.end.is_empty() { "$output\n(number $number goes on)" } else { "$output\n(${news.end})" }
+}
+
+/// Lets the person see and stop what goes on in the background.
+priv fn show_jobs(theme: Theme) needs { Jobs, std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
+    loop () {
+        let running = Jobs.running()
+        if running.is_empty() {
+            say(noted(theme, "running", "nothing in the background"))
+            return
+        }
+        let lines = [ line.clone() for (_, line) in running ]
+        let numbers = [ "number $number" for (number, _) in running ]
+        let hint = "Enter stops one, Ctrl-C leaves"
+        let .Some(chosen) = choose(theme, "running", hint, Menu.with_abouts(lines, numbers)) else { return }
+        let (number, line) = running[chosen].clone()
+        let about = match try Jobs.stop(number) {
+            .Ok(_) => line
+            .Err(ToolError { why }) => "$line: $why"
+        }
+        say(noted(theme, "stopped", about))
+        continue()
+    }
+}

@@ -54,11 +54,23 @@ Ichor works out how your project is tested from files such as `package.json`, `C
 
 If you say yes, it runs them after every change. When one fails, the model sees the output and repairs what it broke, up to three times. Each may take three minutes.
 
+## Keep something running
+
+A command may take three minutes. For one that does not end by itself, such as the server of a web project, the model can start it in the background, look at what it writes, and stop it again. You are asked first, as with every command.
+
+While something runs, the line below the input says how much. `/running` lists it, and stops what you choose. All of it ends when you leave Ichor, also when the terminal is closed.
+
+## Read the web
+
+The model can read pages, such as documentation. Ichor asks before it gets one, and shows the address. You can allow a server for the session or for the project. A page that leads to another server needs another yes.
+
+It reads the text of a page, and runs none of its scripts. So pages that need a browser may come back empty.
+
 ## Send out agents
 
 Some questions take reading a lot of files. For those the model can send out up to four agents at once. Each starts with an empty conversation, reads and searches on its own, and comes back with a report. Your own conversation stays short.
 
-These agents cannot change files, run commands or send out agents of their own. The tokens they use count towards your session.
+These agents cannot change files, run commands or send out agents of their own. You see by its title what each one looks for. The tokens they use count towards your session.
 
 ## Commands
 
@@ -73,7 +85,8 @@ Type `/` to choose one.
 | `/model` | Switches to another model |
 | `/permissions` | Lists what runs without asking in this project |
 | `/mcp` | Lists tool servers and their tools |
-| `/settings` | Shows or hides the model's thinking, if your server sends it |
+| `/settings` | Shows or hides the model's thinking, looks for new versions or not, and turns on the [sandbox](safety.md#the-sandbox) |
+| `/running` | Lists commands that run in the background, and stops them |
 | `/status` | Shows the server, model, mode, context and tokens |
 | `/undo` | Takes back the file changes of the last task |
 | `/diff` | Shows what differs from the last commit |
@@ -110,4 +123,4 @@ Ichor saves every conversation after each step, so closing the terminal costs yo
 ichor --yes --model NAME "Update the changelog for the last release."
 ```
 
-This allows file changes in the folder, and commands in the [sandbox](safety.md#the-sandbox). The internet and tool servers stay off limits. Use it on a copy or a branch that you can throw away.
+This allows file changes in the folder, and commands in the [sandbox](safety.md#the-sandbox). The internet, pages of the web and tool servers stay off limits. Use it on a copy or a branch that you can throw away.
