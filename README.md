@@ -35,7 +35,7 @@ The first time it asks for the address of your server and the key, which it keep
 | [Skills and tool servers](docs/extend.md) | teaching it something new |
 | [The exam](exam/README.md) | ten tasks to try it with a real model, also beside other agents |
 
-The same pages as a website: see [site](site/README.md).
+The same pages as a website: <https://erdinhrmwn.github.io/ichor/>. How it is built: [site](site/README.md).
 
 ## Work on it
 

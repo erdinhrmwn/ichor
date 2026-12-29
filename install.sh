@@ -13,9 +13,12 @@ RELEASE=https://github.com/erdinhrmwn/ichor/releases/latest/download
 say() { printf '%s\n' "$*"; }
 stop() { printf 'install: %s\n' "$*" >&2; exit 1; }
 
+# fetch FILE [CURL OPTION...]
 fetch() {
-  curl -fsSL --proto "$protocols" --retry 2 --connect-timeout 15 -o "$work/$1" "$from/$1" ||
-    stop "cannot download $from/$1"
+  file=$1
+  shift
+  curl -fSL "$@" --proto "$protocols" --retry 2 --connect-timeout 15 -o "$work/$file" "$from/$file" ||
+    stop "cannot download $from/$file"
 }
 
 # All of it is a function, so that a download that breaks off runs nothing.
@@ -42,8 +45,13 @@ main() {
   trap 'exit 130' INT TERM
 
   say "Downloading Ichor..."
-  fetch SHA256SUMS
-  fetch "$NAME"
+  fetch SHA256SUMS --silent --show-error
+  # The bar is for people. In a log it would only be noise.
+  if [ -t 2 ]; then
+    fetch "$NAME" --progress-bar
+  else
+    fetch "$NAME" --silent --show-error
+  fi
   (cd "$work" && grep "  $NAME\$" SHA256SUMS | shasum -a 256 -c - >/dev/null 2>&1) ||
     stop "the download is damaged, and nothing was installed"
   tar -xzf "$work/$NAME" -C "$work" ichor
