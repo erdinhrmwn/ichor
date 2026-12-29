@@ -99,7 +99,8 @@ test "on Linux secrets are covered, and services outside cannot be reached" {
 test "without a sandbox a command is a plain one, and the model has nothing to ask for" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
         let command = shell_with("/project", "make", .Open)?
-        assert command.program == "/bin/sh" && command.args == ["-c", "make"]
+        let is_shell = command.program == "/bin/sh" && command.args == ["-c", "make"]
+        assert is_shell || std.os.target() is .Windows && command.program.ends_with("powershell.exe")
         let (about, schema) = about_commands(false)
         assert !about.contains("internet") && !schema.contains("internet")
         let (fenced_about, fenced_schema) = about_commands(true)

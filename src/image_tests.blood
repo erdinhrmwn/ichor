@@ -48,7 +48,13 @@ test "a path that is dragged into the terminal names an image, and other words s
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/me/Desktop")?
         std.sys.Fs.write("/me/Desktop/Shot 1.png", image.png_encode(plain(2, 2))?)?
-        assert dragged_image("/me/Desktop/Shot\\ 1.png ") == .Some("/me/Desktop/Shot 1.png")
+        // On Windows a backslash is a part of the path, and a path with spaces comes in quotes.
+        let given = if std.os.target() is .Windows {
+            "\"\\me\\Desktop\\Shot 1.png\""
+        } else {
+            "/me/Desktop/Shot\\ 1.png "
+        }
+        assert dragged_image(given) == .Some("/me/Desktop/Shot 1.png")
         assert dragged_image("'/me/Desktop/Shot 1.png'") == .Some("/me/Desktop/Shot 1.png")
         assert dragged_image("/me/Desktop/other.png").is_none()
         assert dragged_image("Look at /me/Desktop/Shot\\ 1.png").is_none()
