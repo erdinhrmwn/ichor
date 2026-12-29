@@ -55,6 +55,87 @@ priv fn is_misleading_name(name: str) -> bool {
 priv fn keyboard_file() -> str { if std.os.target() is .Windows { "CONIN$$" } else { "/dev/stdin" } }
 priv fn screen_file() -> str { if std.os.target() is .Windows { "CONOUT$$" } else { "/dev/stdout" } }
 
+/// Windows lets only one who may also write change how a console behaves.
+priv fn keyboard_rights() -> std.sys.OpenHow { if std.os.target() is .Windows { .ReadWrite } else { .Read } }
+
+/// A terminal whose keys come at once and are not shown by it. Unlike in its raw mode, Ctrl-C and line breaks
+/// work as they always do. What stands where is the same on all versions of a system.
+priv fn unseen_keys(before: std.sys.TtyMode) -> std.sys.TtyMode {
+    let mode = before
+    match std.os.target() {
+        .Windows => {
+            // Without lines (2) and echo (4), and with the names of keys as other terminals write them.
+            mode.words[0] = mode.words[0] & ~0x6u64 | 0x200
+        }
+        .Linux => {
+            // Numbers of 32 bits. The first is about input: Return is not made a line break (0x100). The
+            // fourth has lines (2) and echo (8).
+            mode.words[0] = mode.words[0] & ~0x100u64
+            mode.words[1] = mode.words[1] & ~(0xAu64 << 32)
+        }
+        _ => {
+            // The same in 64 bits, where 0x100 stands for lines.
+            mode.words[0] = mode.words[0] & ~0x100u64
+            mode.words[3] = mode.words[3] & ~0x108u64
+        }
+    }
+    mode
+}
+
+/// The keys that were pressed and not read yet.
+pub service Keys {
+    /// Whether there is one. Reading it does not wait then.
+    fn is_waiting() -> bool
+}
+
+pub layer Keys.Live: Keys needs { std.sys.Poll, Console } {
+    fn is_waiting() -> bool {
+        if std.os.target() is .Windows { is_console_key_waiting() } else { is_input_waiting() }
+    }
+}
+
+/// Where nobody can write while something is waited for.
+pub layer Keys.Nobody: Keys { fn is_waiting() -> bool { false } }
+
+priv fn is_input_waiting() -> bool needs { std.sys.Poll } {
+    let poller = std.sys.Poll.open() catch { std.sys.IoError { .. } => return false }
+    let events: Vec<std.sys.PollEvent> = []
+    let what = std.sys.Interest.of(.Readable)
+    let asked = try std.sys.Poll.register(mut poller, 0, std.sys.Token { raw: 0 }, what)
+    let count = if asked.is_ok() { std.sys.Poll.wait(mut poller, mut events, .Some(0)) ?? 0 } else { 0 }
+    std.sys.Poll.close(mut poller) ?? ()
+    count > 0
+}
+
+/// Consoles of Windows also report keys that are let go, the mouse, and more. Reading would wait for a key
+/// behind those, so they are taken away first.
+priv fn is_console_key_waiting() -> bool needs { Console } {
+    if !(std.os.target() is .Windows) { return false }
+    let handle = Console.standard_handle(CONSOLE_INPUT)
+    let record = std.sys.WinInputRecord { event_type: 0, pad: 0, d0: 0, d1: 0, d2: 0, d3: 0 }
+    loop () {
+        let count: u32 = 0
+        if Console.peek(handle, mut record, 1, mut count) == 0 || count == 0 { return false }
+        let is_pressed = record.event_type == KEY_EVENT && record.d0 != 0
+        // The letter stands in the upper half.
+        if is_pressed && record.d2 >> 16 != 0 { return true }
+        if Console.take(handle, mut record, 1, mut count) == 0 { return false }
+        continue()
+    }
+}
+
+priv const CONSOLE_INPUT: i32 = -10
+priv const KEY_EVENT: u16 = 1
+
+@target(os: "windows")
+priv shareable extern service Console {
+    fn standard_handle(number: i32) -> u64 = "GetStdHandle"
+    fn peek(handle: u64, mut record: std.sys.WinInputRecord, most: u32, mut count: u32) -> i32
+        = "PeekConsoleInputW"
+    fn take(handle: u64, mut record: std.sys.WinInputRecord, most: u32, mut count: u32) -> i32
+        = "ReadConsoleInputW"
+}
+
 /// curl comes with all three systems. On Windows it is looked up in the folders for programs, and never in
 /// the project.
 priv fn curl() -> str { if std.os.target() is .Windows { "curl" } else { "/usr/bin/curl" } }

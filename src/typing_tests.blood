@@ -1,0 +1,59 @@
+namespace ichor
+
+/// What stands below the text after these keys, without its colours.
+priv fn typed(keys: [Key]) -> Typing {
+    let t = Typing.new()
+    for key in keys { t.press(key) }
+    t
+}
+
+test "lines that are sent wait for the model, and commands for the end" {
+    let t = typed([.Text("use tabs"), .Enter, .Text("/status"), .Enter, .Text("!ls"), .Enter, .Enter])
+    t.press(.Text("half"))
+    assert t.take() == ["use tabs"] && t.take().is_empty()
+    let left = t.take_all()
+    assert left.lines == ["/status", "!ls"] && left.draft == "half"
+    assert t.is_empty()
+}
+
+test "what is written is shown below, with the cursor in it" {
+    let t = typed([.Text("one"), .Enter, .Text("abc"), .Left])
+    let (rows, spot) = t.rows(Theme.none(), 40)
+    assert rows == ["then    one", "› abc"]
+    let .Some(cursor) = spot else { fail NotFound {} }
+    assert cursor.row == 1 && cursor.column == 4
+    assert Typing.new().rows(Theme.none(), 40).0.is_empty()
+}
+
+test "of a long text the rows around the cursor are shown" {
+    let t = typed([.Text("a\nb\nc\nd\ne\nf\ng")])
+    let (rows, spot) = t.rows(Theme.none(), 40)
+    assert rows == ["  c", "  d", "  e", "  f", "  g"]
+    let .Some(cursor) = spot else { fail NotFound {} }
+    assert cursor.row == 4 && cursor.column == 3
+}
+
+test "somebody who writes is not asked at that moment" {
+    provide { std.sys.Clock.Test } {
+        let t = typed([.Text("y")])
+        assert t.is_busy()
+        assert !typed([.Text("y"), .Backspace]).is_busy()
+        assert !Typing.new().is_busy()
+    }
+}
+
+/// These keys are pressed while the session waits, and are there until they are read.
+priv layer Keys.Pressed: Keys needs { std.sys.Stdio.CaptureControl } {
+    fn is_waiting() -> bool { std.sys.Stdio.Capture.stdin_left() > 0 }
+}
+
+test "Escape alone does not wait for more" {
+    provide { std.sys.Stdio.Capture } {
+        provide { Keys.Pressed } {
+            std.sys.Stdio.Capture.feed_text("\x1b")
+            assert read_waiting_key() == .Some(.Other) && !Keys.is_waiting()
+            std.sys.Stdio.Capture.feed_text("\x1b[Dx")
+            assert read_waiting_key() == .Some(.Left) && read_waiting_key() == .Some(.Text("x"))
+        }
+    }
+}

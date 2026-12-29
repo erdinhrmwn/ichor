@@ -44,6 +44,8 @@ pub enum Key {
     ClearScreen
     /// Shift-Tab: another mode.
     NextMode
+    /// Ctrl-V: the image that was copied last.
+    PasteImage
     /// One that means nothing here.
     Other
 }
@@ -81,7 +83,7 @@ pub fn Editor.press(mut e: Editor, key: Key) {
         .CutBefore => e.cut(line_start(e.text, e.at), e.at)
         .CutAfter => e.cut(e.at, line_end(e.text, e.at))
         .Cancel => e.show("")
-        .Enter | .ClearScreen | .NextMode | .Other => {}
+        .Enter | .ClearScreen | .NextMode | .PasteImage | .Other => {}
     }
 }
 

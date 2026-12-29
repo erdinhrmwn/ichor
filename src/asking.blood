@@ -1,0 +1,119 @@
+/// What the model tells the person while it works, besides words: a question with answers to choose from, and
+/// the steps of a longer task.
+namespace ichor
+
+priv const FEWEST_CHOICES: u64 = 2
+priv const MOST_CHOICES: u64 = 6
+priv const MOST_STEPS: u64 = 20
+
+@derive(std.Json)
+priv struct AskArguments { question: str, choices: Vec<str> }
+
+/// One step of a task. The model writes all of them again whenever one changes.
+@derive(Eq, std.Json)
+pub struct Step { pub step: str, pub state: str = OPEN }
+
+@derive(std.Json)
+priv struct StepsArguments { steps: Vec<Step> }
+
+priv const OPEN: str = "open"
+priv const DOING: str = "doing"
+priv const DONE: str = "done"
+
+priv const NOBODY: str = """
+    Nobody is there to answer. Decide it yourself as carefully as you can, and say in your answer what you
+    assumed.
+    """
+
+/// What the model wants to know, if it can be asked like that.
+priv fn asked_in(given: AskArguments) -> AskArguments fails { ToolError } {
+    let choices = [ one.trim() for one in given.choices if !one.trim().is_empty() ]
+    let count = choices.len()
+    if given.question.trim().is_empty() { fail ToolError { why: "the question is empty" } }
+    if count < FEWEST_CHOICES || count > MOST_CHOICES {
+        fail ToolError { why: "give $FEWEST_CHOICES to $MOST_CHOICES choices" }
+    }
+    AskArguments { question: given.question.trim(), choices }
+}
+
+/// Shows the question, and lets the person choose an answer or write one of their own.
+priv fn ask_choice(theme: Theme, asked: AskArguments, voice: std.sync.Mutex<Voice>) -> Answer
+    needs { Stop, Keys, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Env, std.sys.Clock }
+{
+    let width = screen_width()
+    let body = card_body(theme, visible(asked.question).split("\n"), width)
+    say("\n${card_top(theme, "question", "")}$body${card_end(theme, "")}")
+    if !is_somebody_there() { return .Nobody }
+    std.sync.Mutex.with(voice) { mut v => v.call_person("Ichor has a question") }
+    if let_finish(theme, voice) { return .Stopped }
+
+    let names = [ visible(choice) for choice in asked.choices ]
+    let own = names.len()
+    names.push("something else")
+    let letters = [ "${i + 1}" for i in 0..names.len() ]
+    loop () {
+        let hint = "arrows and Enter, or a number"
+        let .Some(number) = choose(theme, "answer?", hint, Menu.with_letters(names, letters)) else {
+            return .Stopped
+        }
+        let words = if number < own {
+            asked.choices[number].clone()
+        } else {
+            ask_line(theme, "answer", "in your own words", "", false) ?? ""
+        }
+        // Without words they want to see the choices again.
+        if words.trim().is_empty() { continue() }
+        if number < own { say(noted(theme, "answer", words)) }
+        return .Said(words)
+    }
+}
+
+/// The steps, as far as they make sense.
+priv fn steps_in(given: StepsArguments) -> Vec<Step> fails { ToolError } {
+    if given.steps.is_empty() || given.steps.len() > MOST_STEPS {
+        fail ToolError { why: "give 1 to $MOST_STEPS steps" }
+    }
+    let out: Vec<Step> = []
+    for one in given.steps {
+        let is_known = one.state == OPEN || one.state == DOING || one.state == DONE
+        if !is_known { fail ToolError { why: "state is $OPEN, $DOING or $DONE" } }
+        if one.step.trim().is_empty() { fail ToolError { why: "a step has no words" } }
+        out.push(Step { step: one.step.replace("\n", " ").trim(), state: one.state.clone() })
+    }
+    out
+}
+
+/// All steps when they are new, and else only what is done by now.
+priv fn shown_steps(theme: Theme, before: Vec<Step>, now: Vec<Step>, width: u64) -> str {
+    let room = std.num.max(width, 3 * MARGIN) - MARGIN - 2
+    let names = [ one.step.clone() for one in now ]
+    let is_same = names == [ one.step.clone() for one in before ]
+    let out = ""
+    for i in 0..now.len() {
+        let is_done = now[i].state == DONE
+        let words = fitting(visible(now[i].step), room)
+        if is_same {
+            if is_done && before[i].state != DONE { out.push(noted(theme, "done", words)) }
+            continue
+        }
+        let sign = if is_done { "✓" } else if now[i].state == DOING { "▸" } else { "·" }
+        let name = if i == 0 { "steps" } else { "" }
+        out.push("${theme.quiet}${in_margin(name)}$sign $words${theme.plain}\n")
+    }
+    out
+}
+
+/// Where a task is, such as `2/5 Write the test`, or nothing.
+priv fn step_now(steps: Vec<Step>) -> str {
+    for i in 0..steps.len() {
+        if steps[i].state == DOING { return "${i + 1}/${steps.len()} ${steps[i].step}" }
+    }
+    ""
+}
+
+/// The steps for the model, when what was said before has been summed up.
+priv fn steps_again(steps: Vec<Step>) -> str {
+    if steps.is_empty() { return "" }
+    let lines = [ "- ${one.state}: ${one.step}" for one in steps ]
+    "\n\nThe steps that you have shown to me:\n${std.text.join(lines, "\n")}"
+}

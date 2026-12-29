@@ -14,6 +14,8 @@ pub enum Tool {
     ReadPage
     ReadSkill
     AskAgent
+    AskPerson
+    ShowSteps
 }
 
 /// How far the effect of a tool goes.
@@ -31,9 +33,9 @@ pub enum Reach {
 pub struct ToolError { pub why: str }
 
 /// All tools.
-pub const ALL_TOOLS: [Tool; 10] = [
+pub const ALL_TOOLS: [Tool; 12] = [
     .ReadFile, .ListFiles, .Search, .EditFile, .WriteFile, .Run, .CheckCommand, .ReadPage, .ReadSkill
-    .AskAgent
+    .AskAgent, .AskPerson, .ShowSteps
 ]
 
 /// What comes back from a file.
@@ -95,6 +97,27 @@ priv const ABOUT_AGENT: str = """
     is different for each. For one file or one search use the other tools.
     """
 
+/// When the person is asked.
+priv const ABOUT_ASK: str = """
+    Ask the person something that only they can decide, when a wrong guess would cost them, with 2 to 6 short
+    answers to choose from. They can also answer in their own words. Do not ask what you can find out, and not
+    whether you may go on: changes and commands are asked about anyway.
+    """
+
+/// When steps are shown.
+priv const ABOUT_STEPS: str = """
+    Show the person the steps of a task that takes more than three of them, before you begin. Call it again
+    with all steps whenever one changes. state is open, doing or done, and at most one is doing. Leave it out
+    for small tasks.
+    """
+
+/// What a step is given.
+priv fn steps_properties() -> str {
+    let state = "\"state\":{\"type\":\"string\",\"enum\":[\"$OPEN\",\"$DOING\",\"$DONE\"]}"
+    let step = object_of("step state", "${text("step")},$state")
+    "\"steps\":{\"type\":\"array\",\"items\":$step}"
+}
+
 /// The name that the model uses.
 pub fn Tool.name(t: Tool) -> str {
     match t {
@@ -108,6 +131,8 @@ pub fn Tool.name(t: Tool) -> str {
         .ReadPage => "read_page"
         .ReadSkill => "read_skill"
         .AskAgent => "ask_agent"
+        .AskPerson => "ask_person"
+        .ShowSteps => "show_steps"
     }
 }
 
@@ -115,6 +140,7 @@ pub fn Tool.name(t: Tool) -> str {
 pub fn Tool.reach(t: Tool) -> Reach {
     match t {
         .ReadFile | .ListFiles | .Search | .ReadSkill | .AskAgent | .CheckCommand | .ReadPage => .Looks
+        .AskPerson | .ShowSteps => .Looks
         .EditFile | .WriteFile => .Changes
         .Run => .Starts
     }
@@ -133,6 +159,8 @@ pub fn Tool.about(t: Tool) -> str {
         .Run => ABOUT_RUN
         .CheckCommand => ABOUT_CHECK
         .ReadPage => ABOUT_PAGE
+        .AskPerson => ABOUT_ASK
+        .ShowSteps => ABOUT_STEPS
     }
 }
 
@@ -148,6 +176,11 @@ pub fn Tool.schema(t: Tool) -> str {
         )
         .WriteFile => object_of("path text", "${text("path")},${text("text")}")
         .AskAgent => object_of("title task", "${text("title")},${text("task")}")
+        .AskPerson => object_of(
+            "question choices",
+            "${text("question")},\"choices\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}",
+        )
+        .ShowSteps => object_of("steps", steps_properties())
         .ReadSkill => object_of("name", "${text("name")},${text("file")}")
         .Run => object_of("command", RUN_PROPERTIES)
         .ReadPage => object_of("url", "${text("url")},\"from_line\":{\"type\":\"integer\",\"minimum\":1}")

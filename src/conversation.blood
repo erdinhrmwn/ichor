@@ -62,18 +62,47 @@ priv fn talk(mut session: Session, task: str, mut desk: Desk) -> u8
         std.sys.Clock,
     }
 {
-    if !task.is_empty() { return do_task(mut session, task, "", mut desk) }
+    if !task.is_empty() {
+        let status = do_task(mut session, task, "", mut desk)
+        // What was written too late for this task is one of its own.
+        while status == 0 {
+            let lines = Person.left_over().lines
+            if lines.is_empty() { break }
+            status = do_task(mut session, std.text.join(lines, "\n"), "", mut desk)
+        }
+        return status
+    }
     let status: u8 = 0
     let past: Vec<str> = []
+    let waiting: Vec<str> = []
+    let draft = ""
     let is_answered = false
     loop () {
+        let left = Person.left_over()
+        if status == 0 {
+            for line in left.lines { waiting.push(line.clone()) }
+            draft = left.draft.clone()
+        } else {
+            // They stopped it, or it failed. What they wrote is not sent before they have seen that.
+            for line in left.lines { waiting.push(line.clone()) }
+            if !left.draft.is_empty() { waiting.push(left.draft.clone()) }
+            draft = std.text.join(waiting, "\n")
+            waiting = []
+        }
         // An answer ends with an empty line of its own.
         if !is_answered { say("\n") }
         is_answered = false
         let line_below = status_of(desk, session)
         let (folder, skills) = (desk.folder.clone(), session.skills.clone())
         let around = Around { folder, skills, mode: session.mode, status: line_below }
-        let answer = read_answer(desk.theme, past, session.next(), mut around)
+        let answer: Option<str> = .None
+        if waiting.is_empty() {
+            answer = read_answer(desk.theme, past, session.next(), draft, mut around)
+        } else {
+            answer = .Some(waiting[0].clone())
+            waiting = waiting.slice(1, waiting.len())
+            say(sent_line(desk.theme, answer ?? ""))
+        }
         session.mode = around.mode
         let .Some(line) = answer else { return status }
         if line.is_empty() { continue() }
@@ -86,12 +115,15 @@ priv fn talk(mut session: Session, task: str, mut desk: Desk) -> u8
             .None => if skill_task(session.skills, line) is .Some((words, skill)) {
                 status = do_task(mut session, words, skill, mut desk)
                 is_answered = status == 0
+            } else if line.starts_with(OWN) {
+                run_by_person(mut session, line[OWN.len()..].trim(), desk)
             } else if looks_like_command(line) {
                 status = complain("there is no command $line: see /help")
             } else {
                 status = do_task(mut session, line, "", mut desk)
                 is_answered = status == 0
-                if is_answered && session.mode == .Plan && ask_about_plan(desk.theme) is .Some(mode) {
+                let is_plan = is_answered && session.mode == .Plan
+                if is_plan && ask_about_plan(desk.theme) is .Some(mode) {
                     session.mode = mode
                     status = do_task(mut session, CARRY_OUT, "", mut desk)
                     is_answered = status == 0
@@ -126,7 +158,9 @@ priv fn do_task(mut session: Session, task: str, beside: str, mut desk: Desk) ->
     if !named.is_empty() { session.hear(named) }
     session.show_images()
     let ending: std.Result<Option<Ending>, ModelError> = .Ok(.None)
+    Person.tell(.TaskBegins)
     while ending is .Ok(.None) {
+        for words in Person.written() { session.add(words) }
         // Before each step, so that a closed terminal costs no more than one of them.
         keep(desk.began, session.record()) ?? ()
         ending = try session.step()
@@ -135,6 +169,7 @@ priv fn do_task(mut session: Session, task: str, beside: str, mut desk: Desk) ->
             ending = .Ok(.None)
         }
     }
+    Person.tell(.TaskEnds { is_stopped: ending is .Ok(.Some(.Stopped)) })
     keep(desk.began, session.record()) catch {
         std.sys.IoError { kind, .. } => {
             let _ = complain("this conversation cannot be kept: $kind")
@@ -159,6 +194,46 @@ priv fn do_task(mut session: Session, task: str, beside: str, mut desk: Desk) ->
         )
         .Ok(.None) => 0
     }
+}
+
+/// Runs a command that the person has written themselves, and lets the model know what came of it.
+priv fn run_by_person(mut session: Session, line: str, desk: Desk)
+    needs {
+        Person,
+        Stop,
+        std.sys.Fs,
+        std.sys.Process,
+        std.sys.Env,
+        std.sys.Stdio,
+        std.sys.Clock,
+    }
+{
+    if line.is_empty() {
+        let _ = complain("write a command behind the $OWN, such as ${OWN}git status")
+        return
+    }
+    let done = run_timed(desk.folder, line, .Open) catch {
+        ToolError { why } => {
+            let _ = complain(why)
+            return
+        }
+    }
+    Person.tell(.Ran { output: done.output.clone(), end: done.end.clone(), tenths: done.tenths })
+    session.hear("(I ran this command myself: $line)\n\n${done.output}\n(${done.end})")
+    keep(desk.began, session.record()) ?? ()
+}
+
+/// What stands before a command that the person runs themselves.
+priv const OWN: str = "!"
+
+/// The person says something more in the middle of a task.
+priv fn Session.add(mut s: Session, words: str)
+    needs { Person, std.sys.Fs, std.sys.Process, std.sys.Env }
+{
+    let named = s.read_mentions(words)
+    s.hear(words)
+    if !named.is_empty() { s.hear(named) }
+    s.show_images()
 }
 
 /// Whether the person wants to go on beyond the limit.

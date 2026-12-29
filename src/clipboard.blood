@@ -1,0 +1,64 @@
+/// Images from the clipboard. A terminal passes on only text, so the system is asked for them.
+namespace ichor
+
+/// Pasted images are kept so long, for conversations that go on later.
+priv const KEPT_DAYS: u64 = 7
+
+/// The path of the image that was copied last, now in a file. Nothing when there is none.
+priv fn image_from_clipboard() -> Option<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
+{
+    let folder = "${home()}/.config/ichor/pasted"
+    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => return .None }
+    forget_old_images(folder)
+    let file = "$folder/${name_for_now()}.png"
+    let words = words_for_clipboard(file)
+    let command = std.sys.command(words[0])
+    for word in words[1..] { std.sys.arg(mut command, word) }
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(command)
+    let size = if (try std.sys.Fs.stat(file)).ok() is .Some(about) { about.len } else { 0 }
+    let is_there = ran.is_some() && size > 0
+    if is_there { return .Some(file) }
+    std.sys.Fs.remove(file) ?? ()
+    .None
+}
+
+/// The program that writes the image to this file, or fails.
+priv fn words_for_clipboard(file: str) -> Vec<str> needs { std.sys.Env } {
+    match std.os.target() {
+        .Windows => {
+            let get = "$$i = Get-Clipboard -Format Image"
+            shell_words("$get; if ($$i) { $$i.Save('${file.replace("'", "''")}') } else { exit 1 }")
+        }
+        .Linux => {
+            // Wayland has one program for it, and X another one.
+            let wayland = "wl-paste --type image/png > \"$$0\" 2>/dev/null"
+            let x = "xclip -selection clipboard -t image/png -o > \"$$0\" 2>/dev/null"
+            ["/bin/sh", "-c", "$wayland || $x", file.clone()]
+        }
+        _ => {
+            let path = file.replace("\\", "\\\\").replace("\"", "\\\"")
+            let lines = [
+                // First, so that there is no file when there is no image.
+                "set image to the clipboard as «class PNGf»"
+                "set target to open for access (POSIX file \"$path\") with write permission"
+                "write image to target"
+                "close access target"
+            ]
+            let out: Vec<str> = ["/usr/bin/osascript"]
+            for line in lines {
+                out.push("-e")
+                out.push(line.clone())
+            }
+            out
+        }
+    }
+}
+
+priv fn forget_old_images(folder: str) needs { std.sys.Fs, std.sys.Clock } {
+    let now = std.num.parse_u64(name_for_now()) ?? 0
+    for file in std.sys.Fs.list(folder) ?? [] {
+        let made = std.num.parse_u64(file.name.split(".")[0]) ?? now
+        if now > made + KEPT_DAYS * DAY * NANOS { std.sys.Fs.remove("$folder/${file.name}") ?? () }
+    }
+}

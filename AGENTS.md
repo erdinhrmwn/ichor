@@ -22,8 +22,8 @@ blood build ichor.main -o ichor           # ./ichor is ignored by Git
   tests too. A new top-level name must not clash with one elsewhere.
 - `main` picks the layers, `talk` in `conversation.blood` loops over tasks, `Session.step` asks the model once and
   does its tool calls. A `Session` shares nothing with others.
-- The outside is behind services: `Model`, `Person`, `Stop`, `Outer` (servers for tools), `Helpers` (other agents), `Jobs` (commands in the background), and those of
-  `std.sys`. Functions name what they use in `needs { … }` and how they fail in `fails { … }`.
+- The outside is behind services: `Model`, `Person`, `Stop`, `Outer` (servers for tools), `Helpers` (other agents), `Jobs` (commands in the
+  background), `Keys` (whether a key was pressed), and those of `std.sys`. Functions name what they use in `needs { … }` and how they fail in `fails { … }`.
 - A new tool: the enum, `ALL_TOOLS` and each `match` in `tool.blood`, `Session.use_tool`, `short_name` in
   `terminal.blood`.
 - A new slash command: the enum, `COMMANDS` and each `match` in `command.blood`, `do_command` in
@@ -36,6 +36,8 @@ blood build ichor.main -o ichor           # ./ichor is ignored by Git
   around it: see `Fence` in `sandbox.blood`.
 - An existing file is changed only after it was read in this session (`known`). `make_change` fails when it is no
   longer as it was when the change was planned.
+- While a task runs, only `Voice` writes to the screen: it draws the moving line and what the person writes below
+  the text, and takes both away first. No question is asked while they are in the middle of a line (`let_finish`).
 - Every tool call gets an answer, also after a stop, or servers refuse the conversation from then on.
 - Text from a model, file, command or server passes `visible` before it is on the screen.
 - The key reaches curl by stdin, never as an argument, and is in no `ModelError`. Commands get

@@ -18,6 +18,27 @@ When Ichor wants to change a file or run a command, it shows you exactly what, a
 
 A command that you allow can do what you can. To have commands kept in the project, away from your keys and the internet, start with `ichor --sandbox`, or turn the [sandbox](safety.md#the-sandbox) on in `/settings`.
 
+Sometimes the model has a question of its own, with answers to choose from. Take one of them, or choose "something else" and write yours.
+
+## Write while it works
+
+You do not have to wait for the end. Write a line while Ichor works and press Return: the model gets it with its next step. Until then the line waits below, marked `then`.
+
+- When the task is over before that, your line becomes the next task.
+- Commands such as `/status` wait until the task is over.
+- When Ichor needs an answer while you are writing, it waits until you have sent or deleted your line. So no letter of it is taken for a yes.
+- Ctrl-C stops the task. What you wrote and nobody has read yet is back in the input.
+
+For a longer task the model shows its steps first, and then tells you which ones are done. When a task has taken a while, or there is a question, your terminal calls you: with a message in iTerm2, Ghostty and WezTerm, and with its bell elsewhere. `/settings` turns that off.
+
+## Run a command yourself
+
+Begin a line with `!` to run a command without leaving Ichor. Nobody asks you about it, and the model sees what came of it:
+
+```text
+!git log --oneline -5
+```
+
 ## Modes
 
 Press Shift-Tab to switch. The current mode is shown below the input.
@@ -43,6 +64,8 @@ Name an image the same way, or drag it from Finder into the terminal:
 ```text
 Why is the button cut off in @shot.png?
 ```
+
+Or copy an image, such as a screenshot, and press Ctrl-V. On Linux this needs `wl-paste` or `xclip`.
 
 An image that you name may lie outside of the project, such as a screenshot on your desktop. The model can also open images in the project by itself.
 
@@ -85,7 +108,7 @@ Type `/` to choose one.
 | `/model` | Switches to another model |
 | `/permissions` | Lists what runs without asking in this project |
 | `/mcp` | Lists tool servers and their tools |
-| `/settings` | Shows or hides the model's thinking, looks for new versions or not, and turns on the [sandbox](safety.md#the-sandbox) |
+| `/settings` | Shows or hides the model's thinking, looks for new versions or not, calls you or not, and turns on the [sandbox](safety.md#the-sandbox) |
 | `/running` | Lists commands that run in the background, and stops them |
 | `/status` | Shows the server, model, mode, context and tokens |
 | `/undo` | Takes back the file changes of the last task |
@@ -106,6 +129,7 @@ Type `/` to choose one.
 | Option-Left, Option-Right | Moves by words |
 | Option-Delete, Ctrl-W | Deletes a word |
 | Ctrl-U, Ctrl-K | Deletes to the start or the end of the line |
+| Ctrl-V | Shows the model the image that you have copied |
 | Ctrl-L | Clears the screen |
 | Ctrl-C | Stops the task. While you write, clears the input. With an empty input, leaves |
 

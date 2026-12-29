@@ -6,7 +6,7 @@ priv const MARGIN: u64 = 8
 
 /// For scripts: the person has said yes to all that stays in the project when they started it.
 pub layer Person.InScript(move theme: Theme): Person
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Env, std.sys.Clock }
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Env, std.sys.Clock, Keys }
 {
     let voice: std.sync.Mutex<Voice> = new_voice(theme)
 
@@ -25,12 +25,42 @@ priv fn answer_in_script(question: Question) -> Verdict {
 
 /// Shows everything on the terminal, and asks there. Without one, nothing is allowed.
 pub layer Person.AtTerminal(move theme: Theme, move folder: str): Person
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Env, std.sys.Clock }
+    needs { Stop, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Env, std.sys.Clock, Keys }
 {
     let voice: std.sync.Mutex<Voice> = new_voice(theme)
 
-    fn allow(question: Question) -> Verdict { ask_person(theme, folder, question) }
+    fn allow(question: Question) -> Verdict {
+        std.sync.Mutex.with(voice) { mut v => v.clear() }
+        let verdict = ask_person(theme, folder, question, voice)
+        std.sync.Mutex.with(voice) { mut v => v.typing.go_on() }
+        verdict
+    }
+    fn choose(asked: AskArguments) -> Answer {
+        std.sync.Mutex.with(voice) { mut v => v.clear() }
+        let answer = ask_choice(theme, asked, voice)
+        std.sync.Mutex.with(voice) { mut v => v.typing.go_on() }
+        answer
+    }
     fn tell(event: Event) { std.sync.Mutex.with(voice) { mut v => v.tell(theme, event) } }
+    fn written() -> Vec<str> { std.sync.Mutex.with(voice) { mut v => v.written(theme) } }
+    fn left_over() -> LeftOver { std.sync.Mutex.with(voice) { mut v => v.typing.take_all() } }
+}
+
+/// Lets the person finish the line that they are writing, so that its letters are no answer to a question.
+/// Returns whether they stopped the task instead.
+priv fn let_finish(theme: Theme, voice: std.sync.Mutex<Voice>) -> bool
+    needs { Stop, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Clock, Keys }
+{
+    let is_told = false
+    loop () {
+        let has_to_wait = std.sync.Mutex.with(voice) { mut v => v.has_to_wait(theme) }
+        if !has_to_wait { return false }
+        if Stop.is_asked() { return true }
+        if !is_told { std.sync.Mutex.with(voice) { mut v => v.tell_to_finish(theme) } }
+        is_told = true
+        std.time.sleep(std.time.nanos(GLANCE))
+        continue()
+    }
 }
 
 /// A word for the margin.
@@ -45,6 +75,8 @@ priv fn short_name(tool: Tool) -> str {
         .ReadPage => "page"
         .ReadSkill => "skill"
         .AskAgent => "agent"
+        .AskPerson => "answer"
+        .ShowSteps => "steps"
     }
 }
 
@@ -59,8 +91,8 @@ priv fn in_margin(name: str) -> str {
     out
 }
 
-priv fn ask_person(theme: Theme, folder: str, question: Question) -> Verdict
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty }
+priv fn ask_person(theme: Theme, folder: str, question: Question, voice: std.sync.Mutex<Voice>) -> Verdict
+    needs { Stop, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Env, std.sys.Clock, Keys }
 {
     let width = screen_width()
     let once = Answers { names: ["yes"], letters: ["y"], verdicts: [Verdict.Yes] }
@@ -104,6 +136,8 @@ priv fn ask_person(theme: Theme, folder: str, question: Question) -> Verdict
         say("Nobody is here to ask, so the answer is no.\n")
         return .No
     }
+    std.sync.Mutex.with(voice) { mut v => v.call_person("Ichor asks whether it may do something") }
+    if let_finish(theme, voice) { return .Stop }
     let is_check = question is .Checks { .. }
     let all = answers.or("no", "n", .No)
     if is_check { all = all.or("never, in this project", "x", .NoInProject) }

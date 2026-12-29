@@ -1,12 +1,27 @@
 namespace ichor
 
 test "waiting is told with its time, and how to stop it after a while" {
-    assert time_of(0) == "" && time_of(2) == "  2 s"
-    assert time_of(3) == "  3 s  Ctrl-C stops" && time_of(65) == "  1 min 5 s  Ctrl-C stops"
+    assert time_of(0, false) == "" && time_of(2, false) == "  2 s"
+    assert time_of(3, false) == "  3 s  Ctrl-C stops" && time_of(65, false) == "  1 min 5 s  Ctrl-C stops"
 }
 
 test "a gauge is never more than full" {
     assert gauge(0, 100) == "░░░░░░░░░░ 0%"
     assert gauge(50, 100) == "█████░░░░░ 50%"
     assert gauge(300, 100).ends_with("█ 100%") && gauge(1, 0).ends_with("100%")
+}
+
+test "rows below a text leave the cursor where the person writes" {
+    let rows: Vec<str> = ["a", "b", "c"]
+    // The text ends in the middle of a row: the rows begin in the next one.
+    assert below(rows, .Some(TypingSpot { row: 1, column: 2 }), 7) == ("\r\na\r\nb\r\nc\x1b[1A\r\x1b[2C", 2)
+    assert below(rows, .None, 0) == ("a\r\nb\r\nc", 2)
+}
+
+test "terminals that can show a message get the words" {
+    provide { std.sys.Env.Test } {
+        assert call("Done") == "\x07"
+        std.sys.Env.Test.set("TERM_PROGRAM", "ghostty")
+        assert call("Done") == "\x1b]9;Done\x07"
+    }
 }

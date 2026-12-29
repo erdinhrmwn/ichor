@@ -1,0 +1,128 @@
+/// What the person writes while Ichor works. Nobody waits for their keys: these are looked at now and then.
+namespace ichor
+
+/// So many keys are taken at once, so that holding one down does not stop the work.
+priv const KEYS_AT_ONCE: u64 = 200
+/// So many rows of a long text are shown.
+priv const TYPING_ROWS: u64 = 5
+/// Somebody who has not pressed a key for so long is not writing any more.
+priv const PAUSE: u64 = 700_000_000
+priv const PASTES: str = "\x1b[?2004h"
+priv const NO_PASTES: str = "\x1b[?2004l"
+
+pub struct Typing {
+    /// How the terminal was before, while the person can write.
+    priv before: Option<std.sys.TtyMode> = .None
+    priv editor: Editor
+    /// Lines that were sent, and that the model has not got yet.
+    priv sent: Vec<str> = []
+    /// When the last key came.
+    priv latest: u64 = 0
+}
+
+/// What is left when a task is over: lines that were sent, and a text that was not.
+pub struct LeftOver { pub lines: Vec<str> = [], pub draft: str = "" }
+
+/// Where the cursor stands below the text that is on the screen, and how far from the left.
+@derive(Copy)
+priv struct TypingSpot { row: u64, column: u64 }
+
+pub fn Typing.new() -> Typing { Typing { editor: Editor.new([], "") } }
+
+pub fn Typing.is_on(t: Typing) -> bool { t.before.is_some() }
+
+/// Whether there is something to show.
+pub fn Typing.is_empty(t: Typing) -> bool { t.editor.text.is_empty() && t.sent.is_empty() }
+
+/// From now on keys are not shown by the terminal, and wait until they are read. Without one nothing happens.
+pub fn Typing.begin(mut t: Typing) needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty } {
+    if t.is_on() || !is_somebody_there() { return }
+    let file = std.sys.Fs.open(keyboard_file(), keyboard_rights()) catch { std.sys.IoError { .. } => return }
+    if (try std.sys.Tty.raw_mode(file)).ok() is .Some(before) {
+        if (try std.sys.Tty.restore(file, unseen_keys(before))).is_ok() { t.before = .Some(before) }
+    }
+    std.sys.Fs.close(move file) ?? ()
+    t.go_on()
+}
+
+/// The terminal tells pastes apart again, after a menu has turned that off.
+pub fn Typing.go_on(t: Typing) needs { std.sys.Stdio } {
+    if t.is_on() { say(PASTES) }
+}
+
+pub fn Typing.end(mut t: Typing) needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty } {
+    let .Some(before) = t.before else { return }
+    t.before = .None
+    say(NO_PASTES)
+    let file = std.sys.Fs.open(keyboard_file(), keyboard_rights()) catch { std.sys.IoError { .. } => return }
+    std.sys.Tty.restore(file, before) ?? ()
+    std.sys.Fs.close(move file) ?? ()
+}
+
+/// Takes the keys that were pressed. Returns whether there were any.
+pub fn Typing.read(mut t: Typing) -> bool needs { std.sys.Stdio, Keys, std.sys.Clock } {
+    if !t.is_on() { return false }
+    let count: u64 = 0
+    while count < KEYS_AT_ONCE && Keys.is_waiting() {
+        // Without a key the terminal is gone, which others take care of.
+        let .Some(key) = read_waiting_key() else { break }
+        t.press(key)
+        count += 1
+    }
+    if count > 0 { t.latest = std.sys.Clock.now() }
+    count > 0
+}
+
+pub fn Typing.press(mut t: Typing, key: Key) {
+    match key {
+        .Enter => {
+            let line = t.editor.text.trim()
+            if !line.is_empty() { t.sent.push(line) }
+            t.editor = Editor.new([], "")
+        }
+        // Ctrl-C comes as a signal, and the others mean something only between two tasks.
+        .Cancel | .Leave | .NextMode | .ClearScreen | .PasteImage | .Other => {}
+        other => t.editor.press(other)
+    }
+}
+
+/// Whether the person is in the middle of a line, or was a moment ago. Then their keys are no answer to a
+/// question.
+pub fn Typing.is_busy(t: Typing) -> bool needs { std.sys.Clock } {
+    !t.editor.text.is_empty() || t.latest > 0 && std.sys.Clock.now() < t.latest + PAUSE
+}
+
+/// The lines for the model. Commands stay until the task is over.
+pub fn Typing.take(mut t: Typing) -> Vec<str> {
+    let out = [ line.clone() for line in t.sent if !is_for_ichor(line) ]
+    t.sent = [ line.clone() for line in t.sent if is_for_ichor(line) ]
+    out
+}
+
+priv fn is_for_ichor(line: str) -> bool { looks_like_command(line) || line.starts_with(OWN) }
+
+pub fn Typing.take_all(mut t: Typing) -> LeftOver {
+    let draft = t.editor.text.clone()
+    t.editor = Editor.new([], "")
+    LeftOver { lines: std.mem.take(mut t.sent), draft }
+}
+
+/// The rows below the text of the session, and where the cursor is in them.
+pub fn Typing.rows(t: Typing, theme: Theme, width: u64) -> (Vec<str>, Option<TypingSpot>) {
+    let out: Vec<str> = []
+    for line in t.sent {
+        let shown = fitting(line.replace("\n", " "), std.num.max(width, 2 * MARGIN) - MARGIN)
+        out.push("${theme.quiet}${in_margin("then")}$shown${theme.plain}")
+    }
+    if t.editor.text.is_empty() { return (out, .None) }
+
+    let d = t.editor.drawing(std.num.max(width, SIGN_WIDTH + 2) - SIGN_WIDTH - 1)
+    let first = d.row + 1 - std.num.min(d.row + 1, TYPING_ROWS)
+    let end = std.num.min(first + TYPING_ROWS, d.rows.len())
+    let spot = TypingSpot { row: out.len() + d.row - first, column: SIGN_WIDTH + d.column }
+    for i in first..end {
+        let sign = if i == 0 { "${theme.accent}$SIGN${theme.plain}" } else { "  " }
+        out.push("$sign${d.rows[i]}")
+    }
+    (out, .Some(spot))
+}

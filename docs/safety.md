@@ -92,6 +92,7 @@ All of this stays on your computer, in `~/.config/ichor`, readable only by you:
 | `projects/` | What you allowed in each project |
 | `.env` | The address of your server, and the key |
 | `models.json`, `settings.json` | The model you chose, and your settings |
+| `pasted/` | Images that you pasted, for a week |
 | `newest` | What GitHub said about the newest version |
 
 Delete a file there to forget it. The key is only in `.env`, as plain text. Any program that runs as you can read it, and so can a command that you allow. The sandbox hides it.
