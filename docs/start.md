@@ -5,7 +5,7 @@ Ichor runs on:
 | System | Needs |
 |---|---|
 | macOS | macOS 15 or later, on an Apple chip |
-| Linux | glibc 2.34 or later, such as Ubuntu 22.04 or Debian 12, and [bubblewrap](#linux). For x86-64 and ARM |
+| Linux | glibc 2.34 or later, such as Ubuntu 22.04 or Debian 12. For x86-64 and ARM |
 | Windows | [WSL 2](#windows), with the version for Linux in it |
 
 You also need a server that is compatible with OpenAI.
@@ -28,7 +28,7 @@ To update, run the first command again. To remove Ichor, delete `~/.local/bin/ic
 
 ### Linux
 
-Ichor makes its [sandbox](safety.md#linux) with bubblewrap. Without it Ichor can read and edit, but runs no commands. Install the package once:
+For the [sandbox](safety.md#the-sandbox), and for `ichor --yes`, which always uses it, install the package bubblewrap once. Everything else works without it.
 
 ```bash
 sudo apt install bubblewrap      # Debian, Ubuntu
@@ -46,7 +46,7 @@ sudo apparmor_parser -r /etc/apparmor.d/bwrap
 
 ### Windows
 
-There is no version for Windows itself yet, as the sandbox would have to be a different one. Ichor works in [WSL 2](https://learn.microsoft.com/windows/wsl/install), the Linux inside Windows. Open it, and follow the steps for Linux.
+There is no version for Windows itself yet. Ichor works in [WSL 2](https://learn.microsoft.com/windows/wsl/install), the Linux inside Windows. Open it, and follow the steps for Linux.
 
 ### Build it yourself
 
@@ -66,7 +66,7 @@ key     ••••••••••••••••••••••••
 works   the server has 12 models
 ```
 
-Paste the key and press Return. It is not shown, and Ichor tries it before it keeps it. Both go into `~/.config/ichor/.env`, which only you can read. The [sandbox](safety.md#what-is-stored) hides that file from the commands that the model runs.
+Paste the key and press Return. It is not shown, and Ichor tries it before it keeps it. Both go into `~/.config/ichor/.env`, which only you can read. Read [what that means for the key](safety.md#what-is-stored).
 
 To change them later:
 

@@ -100,10 +100,6 @@ main() {
   esac
 
   say ""
-  if [ "$(uname -s)" = Linux ] && ! command -v bwrap >/dev/null 2>&1; then
-    say "Install the package bubblewrap too: without its sandbox Ichor runs no commands."
-    say ""
-  fi
   say "Start it in the folder of a project: ichor"
   say "The first time, it asks for the address of your server and your key."
 }

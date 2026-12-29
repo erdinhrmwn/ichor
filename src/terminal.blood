@@ -17,8 +17,8 @@ pub layer Person.InScript(move theme: Theme): Person
 /// What can leave the project or the sandbox still gets a no, as nobody looks at it.
 priv fn answer_in_script(question: Question) -> Verdict {
     match question {
-        .Change(_) | .Checks(_) => .Yes
-        .Start { internet, .. } => if internet { .No } else { .Yes }
+        .Change(_) => .Yes
+        .Start { fence, .. } | .Checks { fence, .. } => if fence == .Sandbox { .Yes } else { .No }
         .StartServer { .. } | .UseServer { .. } => .No
     }
 }
@@ -67,11 +67,12 @@ priv fn ask_person(theme: Theme, folder: str, question: Question) -> Verdict
             change_card(theme, change, folder, width),
             once.or("always, for all changes in this session", "a", .YesFromNowOn),
         )
-        .Start { command, internet } => {
+        .Start { command, fence } => {
             let session = once.or("always, for this command in this session", "a", .YesFromNowOn)
-            // What can send something away is asked for in every session.
-            let all = if internet { session } else { session.or(IN_PROJECT, "p", .YesInProject) }
-            (command_card(theme, command, internet, width), all)
+            // In the sandbox the internet is asked for in every session.
+            let is_kept = fence != .Online
+            let all = if is_kept { session.or(IN_PROJECT, "p", .YesInProject) } else { session }
+            (command_card(theme, command, fence, width), all)
         }
         .StartServer { name, line } => (
             server_card(theme, name, line, width),
@@ -81,14 +82,17 @@ priv fn ask_person(theme: Theme, folder: str, question: Question) -> Verdict
             let session = once.or("always, for this tool in this session", "a", .YesFromNowOn)
             (outer_card(theme, server, tool, arguments, width), session.or(IN_PROJECT, "p", .YesInProject))
         }
-        .Checks(commands) => (checks_card(theme, commands, width), once.or(IN_PROJECT, "p", .YesInProject))
+        .Checks { commands, fence } => (
+            checks_card(theme, commands, fence, width),
+            once.or(IN_PROJECT, "p", .YesInProject),
+        )
     }
     say(shown)
     if !is_somebody_there() {
         say("Nobody is here to ask, so the answer is no.\n")
         return .No
     }
-    let is_check = question is .Checks(_)
+    let is_check = question is .Checks { .. }
     let all = answers.or("no", "n", .No)
     if is_check { all = all.or("never, in this project", "x", .NoInProject) }
     let menu = Menu.with_letters(all.names, all.letters)

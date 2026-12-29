@@ -61,12 +61,17 @@ priv fn broken(row: str, width: u64) -> Vec<str> {
 }
 
 /// A command, before it is run.
-priv fn command_card(theme: Theme, command: str, internet: bool, width: u64) -> str {
+priv fn command_card(theme: Theme, command: str, fence: Fence, width: u64) -> str {
     let lexer = syntax.start("sh")
     let rows = [ tinted(theme, mut lexer, visible(line)) for line in command.lines() ]
-    let out = card_top(theme, "run", if internet { "with internet" } else { "" })
+    let place = match fence {
+        .Open => ""
+        .Sandbox => "in the sandbox"
+        .Online => "in the sandbox, with internet"
+    }
+    let out = card_top(theme, "run", place)
     out.push(card_body(theme, rows, width))
-    if internet {
+    if fence == .Online {
         let warning = "${theme.accent}It can fetch from the internet, and send there.${theme.plain}"
         out.push(card_body(theme, [warning], width))
     }
@@ -90,9 +95,14 @@ priv fn outer_card(theme: Theme, server: str, tool: str, arguments: str, width: 
 }
 
 /// Commands that would run after every change.
-priv fn checks_card(theme: Theme, commands: Vec<str>, width: u64) -> str {
+priv fn checks_card(theme: Theme, commands: Vec<str>, fence: Fence, width: u64) -> str {
     let top = card_top(theme, "check", "after changes in this project")
-    "$top${card_body(theme, commands, width)}${card_end(theme, "")}"
+    let rows = commands.clone()
+    if fence == .Open {
+        let warning = "They run by themselves from then on, and can do what you can."
+        rows.push("${theme.accent}$warning${theme.plain}")
+    }
+    "$top${card_body(theme, rows, width)}${card_end(theme, "")}"
 }
 
 /// A check that was run: one line when it passed, and its last lines when it did not.

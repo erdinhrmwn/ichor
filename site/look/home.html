@@ -2,7 +2,7 @@
 <section class="first">
 <div class="claim">
 <h1 class="badge">Ichor</h1>
-<p class="tagline">A coding agent for the terminal that <a class="stamp" href="safety.html#what-needs-your-yes">asks first</a>. Works with <a class="stamp" href="start.html#tell-it-where-your-model-is">any model</a> behind an OpenAI-compatible server. Runs commands in a <a class="stamp" href="safety.html#what-ichor-keeps-to">sandbox</a> and <a class="stamp" href="use.html#checks">checks its work</a> with your own tests.</p>
+<p class="tagline">A coding agent for the terminal that <a class="stamp" href="safety.html#what-needs-your-yes">asks first</a>. Works with <a class="stamp" href="start.html#tell-it-where-your-model-is">any model</a> behind an OpenAI-compatible server. <a class="stamp" href="use.html#checks">Checks its work</a> with your own tests, and keeps commands in a <a class="stamp" href="safety.html#the-sandbox">sandbox</a> when you want that.</p>
 <p class="state"><em>Early.</em> For macOS and Linux, and for Windows by way of WSL.</p>
 
 <div class="tabs" data-tabs aria-label="Set up Ichor">
@@ -62,7 +62,7 @@ ichor</code></pre>
 <div class="label">
 <h2>The limits</h2>
 <p>A model can be wrong, and a file it reads can try to mislead it. So the program sets the limits, not the model.</p>
-<p><a href="safety.html#what-it-does-not-protect-you-from">What Ichor does not protect you from</a></p>
+<p><a href="safety.html#what-nothing-here-protects-you-from">What Ichor does not protect you from</a></p>
 </div>
 <div class="limits">
 <div>
@@ -76,17 +76,17 @@ ichor</code></pre>
 <h3>With your yes</h3>
 <ul>
 <li>Change or create a file</li>
-<li>Run a command, in a sandbox</li>
-<li>Let a command use the internet</li>
+<li>Run a command, which can then do what you can</li>
+<li>Run one in the sandbox, away from your keys</li>
 <li>Use a tool from a tool server</li>
 </ul>
 </div>
 <div>
-<h3>Never</h3>
+<h3>Never, with its own tools</h3>
 <ul>
 <li>Show or change <code>.env</code> and private keys</li>
 <li>Edit files outside your project</li>
-<li>Pass your API key on to a command</li>
+<li>Send your API key to anyone but your server</li>
 </ul>
 </div>
 </div>

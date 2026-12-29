@@ -71,7 +71,7 @@ pub fn Command.about(c: Command) -> str {
         .Resume => "go on with an earlier conversation in this folder"
         .Compact => "sum the conversation up, so that it takes fewer tokens"
         .Model => "take another model"
-        .Settings => "what is shown while it works"
+        .Settings => "what is shown while it works, and the sandbox"
         .Permissions => "what runs without asking in this project"
         .Servers => "servers for tools, and what they offer"
         .Status => "server, model, folder and tokens so far"

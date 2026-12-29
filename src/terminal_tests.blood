@@ -34,9 +34,9 @@ test "a new file is shown as a whole" {
 }
 
 test "a long command is shown to its end, and what would hide something is visible" {
-    let shown = command_card(Theme.none(), "echo aaaaaaaaaaaaaaaaaaaaaa; rm x\x1b[2K", false, 22)
+    let shown = command_card(Theme.none(), "echo aaaaaaaaaaaaaaaaaaaaaa; rm x\x1b[2K", .Open, 22)
     assert shown == "\n╭─ run  \n│ echo aaaaaaaaaaaaaaa\n│ aaaaaaa; rm x�[2K\n╰─\n"
-    assert command_card(Theme.none(), "a", true, 80).contains("internet, and send there")
+    assert command_card(Theme.none(), "a", .Online, 80).contains("internet, and send there")
 }
 
 test "of the output of a command the last lines are shown" {
@@ -63,9 +63,12 @@ test "colours are only for terminals that have them" {
 }
 
 test "a script may do what stays in the project, and nothing else" {
-    let start = Question.Start { command: "make", internet: false }
-    assert answer_in_script(start) == .Yes && answer_in_script(.Checks(["make test"])) == .Yes
-    assert answer_in_script(.Start { command: "make", internet: true }) == .No
+    assert answer_in_script(.Start { command: "make", fence: .Sandbox }) == .Yes
+    assert answer_in_script(.Checks { commands: ["make test"], fence: .Sandbox }) == .Yes
+    for fence in [Fence.Open, Fence.Online] {
+        assert answer_in_script(.Start { command: "make", fence }) == .No
+    }
+    assert answer_in_script(.Checks { commands: ["make test"], fence: .Open }) == .No
     assert answer_in_script(.StartServer { name: "a", line: "a" }) == .No
     assert answer_in_script(.UseServer { server: "a", tool: "b", arguments: "" }) == .No
 }

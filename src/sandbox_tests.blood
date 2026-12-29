@@ -18,7 +18,7 @@ priv fn told_by(home: str, line: str) -> str
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
     fails { ToolError }
 {
-    run_in_sandbox("$home/project", line, false)?.0
+    run_fenced("$home/project", line, .Sandbox)?.0
 }
 
 test "the sandbox of this system holds" {

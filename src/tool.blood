@@ -34,15 +34,24 @@ priv const ABOUT_OLD: str =
 
 /// What comes back from a command, and what it can reach.
 priv const ABOUT_RUN: str =
-    "Returns its output and its exit status. It has no internet unless internet is true."
+    "Run a shell command in the folder of the project. Returns its output and its exit status."
 
-/// What is different for a command on Linux, so that the model does not wonder.
-priv fn about_this_system() -> str {
-    if std.os.target() is .Linux {
+/// What else holds for one in the sandbox.
+priv const ABOUT_SANDBOX: str = """
+    It writes only in the project, and has no internet unless internet is true: set that only for one that
+    needs it, such as installing packages.
+    """
+
+/// How the model is told of commands. Only in the sandbox is there something to ask for.
+pub fn about_commands(is_fenced: bool) -> (str, str) {
+    if !is_fenced { return (ABOUT_RUN, Tool.Run.schema()) }
+    let more = if std.os.target() is .Linux {
         " What it starts in the background ends with it, and /tmp is empty each time."
     } else {
         ""
     }
+    let schema = object_of("command", "${text("command")},\"internet\":{\"type\":\"boolean\"}")
+    ("$ABOUT_RUN $ABOUT_SANDBOX$more", schema)
 }
 
 /// When an agent helps, and what it has to be told.
@@ -85,7 +94,7 @@ pub fn Tool.about(t: Tool) -> str {
         .WriteFile => "Make a new file, or replace all of one that was read before."
         .AskAgent => "Let an agent look something up in many files. $ABOUT_AGENT"
         .ReadSkill => "Read how to do something well, before you do it. file names another file of the skill."
-        .Run => "Run a shell command in the folder of the project. $ABOUT_RUN${about_this_system()}"
+        .Run => ABOUT_RUN
     }
 }
 
@@ -102,7 +111,7 @@ pub fn Tool.schema(t: Tool) -> str {
         .WriteFile => object_of("path text", "${text("path")},${text("text")}")
         .AskAgent => object_of("task", text("task"))
         .ReadSkill => object_of("name", "${text("name")},${text("file")}")
-        .Run => object_of("command", "${text("command")},\"internet\":{\"type\":\"boolean\"}")
+        .Run => object_of("command", text("command"))
     }
 }
 

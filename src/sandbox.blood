@@ -1,6 +1,18 @@
-/// The sandbox of each system. A command reads what is not secret, writes in the project and where programs
-/// keep what they can make again, and reaches the internet only when the person allowed that.
+/// Where a command runs: with all that the person can do, or in the sandbox of the system. There it reads
+/// what is not secret, writes in the project and where programs keep what they can make again, and reaches
+/// the internet only when the person allowed that.
 namespace ichor
+
+/// How much is around a command.
+@derive(Copy, Eq, Show)
+pub enum Fence {
+    /// Nothing: it can do what the person can.
+    Open
+    /// The sandbox, without the internet.
+    Sandbox
+    /// The sandbox, with the internet.
+    Online
+}
 
 /// In the home folder: where package managers keep what they have fetched.
 priv const PACKAGE_PLACES: [str; 8] = [
@@ -13,11 +25,13 @@ priv const SECRET_PLACES: [str; 8] = [
     ".ssh", ".aws", ".gnupg", ".config/gh", ".netrc", ".npmrc", "Library/Keychains", ".local/share/keyrings"
 ]
 
-/// A shell with this line in the sandbox. Fails where there is none: then no command runs at all.
-priv fn in_sandbox(folder: str, line: str, internet: bool) -> std.sys.Command
+/// A shell with this line. Fails when a sandbox is wanted and there is none: then the command does not run.
+priv fn shell_with(folder: str, line: str, fence: Fence) -> std.sys.Command
     needs { std.sys.Fs, std.sys.Process, std.sys.Env }
     fails { ToolError }
 {
+    if fence == .Open { return command_of(["/bin/sh", "-c", line.clone()]) }
+    let internet = fence == .Online
     match std.os.target() {
         .MacOs => {
             let rules = rules_for_macos(folder, home(), internet)
@@ -29,7 +43,7 @@ priv fn in_sandbox(folder: str, line: str, internet: bool) -> std.sys.Command
             for word in ["/bin/sh", "-c", line.clone()] { words.push(word.clone()) }
             command_of(words)
         }
-        _ => fail ToolError { why: "there is no sandbox for this system yet, so no command can run" }
+        _ => fail ToolError { why: "there is no sandbox for this system yet" }
     }
 }
 
@@ -156,7 +170,7 @@ priv fn check_bubblewrap(words: Vec<str>) needs { std.sys.Process } fails { Tool
     let command = command_of(trial)
     command.stderr = .Capture
     let _ = std.sys.Process.run(command) catch {
-        std.sys.IoError { .. } => fail ToolError { why: "install the package bubblewrap to run commands" }
+        std.sys.IoError { .. } => fail ToolError { why: "the sandbox needs the package bubblewrap" }
         std.sys.Nonzero { output, .. } => {
             let said = start_of(output.stderr.trim(), 300)
             fail ToolError { why: "bubblewrap cannot make a sandbox here: $said" }

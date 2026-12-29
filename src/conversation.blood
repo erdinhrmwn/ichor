@@ -18,6 +18,8 @@ pub struct Desk {
     /// The folder of the project.
     pub folder: str
     pub theme: Theme
+    /// Whether commands run in the sandbox.
+    pub is_fenced: bool
     /// The name under which the conversation is kept.
     pub began: str
     /// Tools of the servers, once these were started.
@@ -25,9 +27,10 @@ pub struct Desk {
 }
 
 /// A session that knows the rules of the project, if it has any.
-priv fn begin(folder: str, model: Offer) -> Session needs { std.sys.Fs, std.sys.Env } {
+priv fn begin(folder: str, model: Offer, is_fenced: bool) -> Session needs { std.sys.Fs, std.sys.Env } {
     let session = Session.new(folder, model.name, ALL_TOOLS)
     session.use_model(model)
+    session.is_fenced = is_fenced
     session.project = project_of(folder)
     if rules_of(folder) is .Some(rules) { session.follow(rules) }
     session.learn_checks(checks_of(folder))
@@ -218,7 +221,7 @@ priv fn do_command(command: Command, mut session: Session, mut desk: Desk)
         .Help => say(help_text(theme))
         .New => {
             let mode = session.mode
-            session = begin(desk.folder, session.offer())
+            session = begin(desk.folder, session.offer(), desk.is_fenced)
             session.mode = mode
             desk.began = name_for_now()
             say("\n${noted(theme, "new", "nothing was said yet")}")
@@ -235,7 +238,14 @@ priv fn do_command(command: Command, mut session: Session, mut desk: Desk)
             say(noted(theme, "context", fullness(session)))
             say(noted(theme, "tokens", "${session.used.total()} of ${session.limits.tokens} in this session"))
         }
-        .Settings => change_settings(theme)
+        .Settings => {
+            let before = settings().uses_sandbox
+            change_settings(theme)
+            let after = settings().uses_sandbox
+            // What was asked for when it was started stays, unless this was switched now.
+            if after != before { desk.is_fenced = after }
+            session.is_fenced = desk.is_fenced
+        }
         .Servers => {
             start_servers(mut session, mut desk)
             say("\n${server_list(theme, session.outer)}")
@@ -286,7 +296,8 @@ priv fn facts(theme: Theme, desk: Desk, session: Session) -> str {
     let model = noted(theme, "model", session.model_name())
     let folder = noted(theme, "folder", desk.folder)
     let rules = if session.has_rules() { noted(theme, "rules", "AGENTS.md") } else { "" }
-    "$server$model$folder$rules"
+    let sandbox = noted(theme, "sandbox", about_fence(session.is_fenced))
+    "$server$model$folder$sandbox$rules"
 }
 
 /// Lets the person choose an earlier conversation, and goes on with it.
@@ -306,7 +317,7 @@ priv fn resume(mut session: Session, mut desk: Desk)
 
     let chosen = kept[number].clone()
     let mode = session.mode
-    session = begin(desk.folder, session.offer())
+    session = begin(desk.folder, session.offer(), desk.is_fenced)
     session.mode = mode
     session.resume(chosen.record)
     desk.began = chosen.began.clone()
@@ -351,10 +362,19 @@ priv fn undo(mut session: Session, desk: Desk) needs { std.sys.Fs, std.sys.Env, 
     keep(desk.began, session.record()) ?? ()
 }
 
+/// Runs a command of Ichor itself, which nobody was asked about: in the sandbox, where there is one.
+priv fn run_for_us(folder: str, line: str) -> (str, str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
+    fails { ToolError }
+{
+    let done = try run_fenced(folder, line, .Sandbox)
+    if done is .Ok(good) { good.clone() } else { run_fenced(folder, line, .Open)? }
+}
+
 priv fn show_difference(desk: Desk)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, Stop, Person }
 {
-    let (changes, end) = run_in_sandbox(desk.folder, DIFF, false) catch {
+    let (changes, end) = run_for_us(desk.folder, DIFF) catch {
         ToolError { why } => {
             let _ = complain(why)
             return
@@ -364,7 +384,7 @@ priv fn show_difference(desk: Desk)
         let _ = complain("Git cannot tell: ${start_of(changes, GLIMPSE)}")
         return
     }
-    let (files, _) = run_in_sandbox(desk.folder, NEW_FILES, false) catch { ToolError { .. } => ("", "") }
+    let (files, _) = run_for_us(desk.folder, NEW_FILES) catch { ToolError { .. } => ("", "") }
     say("\n${coloured(desk.theme, changes)}")
     for file in files.lines() {
         if !file.is_empty() { say(noted(desk.theme, "new", file)) }

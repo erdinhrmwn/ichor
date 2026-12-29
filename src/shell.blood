@@ -1,4 +1,4 @@
-/// Running commands. A person has said yes to each of them, and a sandbox keeps them in their place even so.
+/// Running commands. A person has said yes to each of them, and can have them kept in a sandbox as well.
 namespace ichor
 
 /// Seconds that a command may take.
@@ -17,11 +17,11 @@ priv const SECRET_WORDS: [str; 8] = [
 @derive(std.Json)
 priv struct RunArguments { command: str, internet: bool = false }
 
-priv fn run_command(folder: str, given: RunArguments) -> str
+priv fn run_command(folder: str, line: str, fence: Fence) -> str
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
     fails { ToolError }
 {
-    let done = run_timed(folder, given.command, given.internet)?
+    let done = run_timed(folder, line, fence)?
     Person.tell(.Ran { output: done.output.clone(), end: done.end.clone(), tenths: done.tenths })
     "${done.output}\n(${done.end})"
 }
@@ -32,13 +32,13 @@ pub struct Done { pub output: str, pub end: str, pub tenths: u64 }
 pub fn Done.is_good(d: Done) -> bool { d.end == "exit status 0" }
 
 /// Runs a command, while the person sees that it takes time.
-priv fn run_timed(folder: str, line: str, internet: bool) -> Done
+priv fn run_timed(folder: str, line: str, fence: Fence) -> Done
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
     fails { ToolError }
 {
     Person.tell(.Waits(.Running))
     let start = std.sys.Clock.now()
-    let done = try run_in_sandbox(folder, line, internet)
+    let done = try run_fenced(folder, line, fence)
     let tenths = (std.sys.Clock.now() - start) / 100_000_000
     Person.tell(.Goes)
     let (output, end) = done?
@@ -46,11 +46,11 @@ priv fn run_timed(folder: str, line: str, internet: bool) -> Done
 }
 
 /// The output of a command, and how it ended.
-priv fn run_in_sandbox(folder: str, line: str, internet: bool) -> (str, str)
+priv fn run_fenced(folder: str, line: str, fence: Fence) -> (str, str)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
     fails { ToolError }
 {
-    let command = in_sandbox(folder, line, internet)?
+    let command = shell_with(folder, line, fence)?
     command.cwd = folder.clone()
     command.env = .Some(clean_environment())
     let how = std.sys.SpawnOptions {

@@ -73,9 +73,9 @@ test "a conversation is kept, and goes on with all that was said" {
 test "the rules of a project are known from the beginning, but not from elsewhere" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Fs.make_dir_all("/project")?
-        assert !begin("/project", Offer { name: "m" }).has_rules()
+        assert !begin("/project", Offer { name: "m" }, false).has_rules()
         std.sys.write_text("/project/AGENTS.md", "Use tabs.\n")?
-        let s = begin("/project", Offer { name: "m" })
+        let s = begin("/project", Offer { name: "m" }, false)
         assert s.has_rules() && s.messages[0].words().ends_with("Use tabs.") && s.length() == 0
     }
 }

@@ -59,6 +59,6 @@ Ichor speaks the [Model Context Protocol](https://modelcontextprotocol.io) with 
 
 The servers start with your first task and stop when you leave. `/mcp` shows which tools they offer. Ichor asks before it uses one, until you allow it for the session or the project.
 
-A project can bring its own `.mcp.json`. Each server in it needs your yes before it starts, because servers run outside of the [sandbox](safety.md#what-ichor-keeps-to).
+A project can bring its own `.mcp.json`. Each server in it needs your yes before it starts, because a server can do what you can, also when the [sandbox](safety.md#the-sandbox) is on.
 
 Servers that are reached by a web address are not supported yet.

@@ -16,6 +16,8 @@ When Ichor wants to change a file or run a command, it shows you exactly what, a
 
 `/permissions` lists what you have allowed in a project, and lets you take it back.
 
+A command that you allow can do what you can. To have commands kept in the project, away from your keys and the internet, start with `ichor --sandbox`, or turn the [sandbox](safety.md#the-sandbox) on in `/settings`.
+
 ## Modes
 
 Press Shift-Tab to switch. The current mode is shown below the input.
@@ -50,7 +52,7 @@ Ichor takes PNG, JPEG, GIF, WebP, BMP and TIFF, and makes large ones smaller bef
 
 Ichor works out how your project is tested from files such as `package.json`, `Cargo.toml`, `go.mod`, `pyproject.toml` or a `Makefile`. After its first change it asks whether to run those checks.
 
-If you say yes, it runs them after every change. When one fails, the model sees the output and repairs what it broke, up to three times. Checks run without internet, and each may take three minutes.
+If you say yes, it runs them after every change. When one fails, the model sees the output and repairs what it broke, up to three times. Each may take three minutes.
 
 ## Send out agents
 
@@ -108,4 +110,4 @@ Ichor saves every conversation after each step, so closing the terminal costs yo
 ichor --yes --model NAME "Update the changelog for the last release."
 ```
 
-This allows file changes in the folder and commands in the sandbox. The internet and tool servers stay off limits. Use it on a copy or a branch that you can throw away.
+This allows file changes in the folder, and commands in the [sandbox](safety.md#the-sandbox). The internet and tool servers stay off limits. Use it on a copy or a branch that you can throw away.

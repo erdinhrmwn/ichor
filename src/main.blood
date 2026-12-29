@@ -2,17 +2,20 @@
 namespace ichor
 
 /// The same as in `package.blood`: `tools/release.sh` makes sure of that.
-priv const VERSION: str = "0.3.0"
+priv const VERSION: str = "0.4.0"
 
 priv const HELP: str = """
     Ichor, a coding agent for the terminal.
 
-    Usage: ichor [--yes] [--model NAME] [TASK]
+    Usage: ichor [--sandbox] [--yes] [--model NAME] [TASK]
            ichor setup
            ichor --version
 
     Without a task it asks for one, and for the next when that is done. It works in the folder where it is
     started, and asks before it changes a file or runs a command.
+
+    A command that you allow can do what you can. With --sandbox it is kept in the project, away from keys and
+    from the internet. /settings turns that on for good.
 
     With --yes it works on the task without asking, for scripts. Changes in the folder and commands in the
     sandbox are allowed then. The internet and servers for tools are not. --model takes another model than
@@ -48,12 +51,23 @@ pub fn main() -> u8 {
         if args.len() == 1 && args[0] == HELPER_OPTION { return work_as_helper() }
         let is_script = false
         let wanted = ""
+        let is_fenced = settings().uses_sandbox
         let words = args.clone()
-        while words.len() > 0 && (words[0] == "--yes" || words[0] == "--model" && words.len() > 1) {
-            let taken: u64 = if words[0] == "--yes" { 1 } else { 2 }
-            if taken == 1 { is_script = true } else { wanted = words[1].clone() }
+        while !words.is_empty() {
+            let taken: u64 = 1
+            match words[0] {
+                "--yes" => is_script = true
+                "--sandbox" => is_fenced = true
+                "--model" if words.len() > 1 => {
+                    wanted = words[1].clone()
+                    taken = 2
+                }
+                _ => break
+            }
             words = words.slice(taken, words.len())
         }
+        // Nobody looks at the commands of a script, so there is always something around them.
+        if is_script { is_fenced = true }
         if is_script && words.is_empty() { return complain("--yes needs a task: see --help") }
         if words.len() > 0 && words[0].starts_with("-") {
             return complain("there is no option ${words[0]}: see --help")
@@ -63,7 +77,8 @@ pub fn main() -> u8 {
         let .Some(server) = server_to_use(theme, !is_script) else { return 1 }
         let place = server.base.clone()
         let task = std.text.join(words, " ")
-        let desk = Desk { server: place, folder: folder.clone(), theme: theme.clone(), began: name_for_now() }
+        let began = name_for_now()
+        let desk = Desk { server: place, folder: folder.clone(), theme: theme.clone(), is_fenced, began }
         try {
             if is_script {
                 provide {
@@ -107,7 +122,7 @@ priv fn work_at(mut desk: Desk, task: str, wanted: str) -> u8
     let found: Option<Offer> = .Some(model_named(wanted))
     if wanted.is_empty() { found = model_to_use(desk.server, desk.theme) }
     let .Some(model) = found else { return 1 }
-    let session = begin(desk.folder, model)
+    let session = begin(desk.folder, model, desk.is_fenced)
     say(greeting(desk, session))
     talk(mut session, task, mut desk)
 }

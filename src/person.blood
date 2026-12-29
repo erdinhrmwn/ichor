@@ -13,14 +13,14 @@ pub service Person {
 pub enum Question {
     /// Changing or making a file.
     Change(Change)
-    /// Running a command, maybe one that can reach the internet.
-    Start { command: str, internet: bool }
+    /// Running a command.
+    Start { command: str, fence: Fence }
     /// Starting a server for tools that the project names.
     StartServer { name: str, line: str }
     /// Using a tool of a server.
     UseServer { server: str, tool: str, arguments: str }
     /// Running these after every change.
-    Checks(Vec<str>)
+    Checks { commands: Vec<str>, fence: Fence }
 }
 
 /// The answer to a question.

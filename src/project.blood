@@ -5,10 +5,13 @@ namespace ichor
 @derive(std.Json)
 pub struct Project {
     pub folder: str
-    /// Commands that are run without asking. None of them can use the internet.
+    /// Commands that are run in the sandbox without asking, and checks that are run in it after changes.
     pub commands: Vec<str> = []
-    /// Checks that are run after changes, and those that are not.
     pub checks: Vec<str> = []
+    /// The same without a sandbox. A yes for the sandbox is none for this.
+    pub open_commands: Vec<str> = []
+    pub open_checks: Vec<str> = []
+    /// Checks that are not wanted.
     pub no_checks: Vec<str> = []
     /// Servers for tools that this project may start, each as its whole line.
     pub servers: Vec<str> = []
@@ -35,9 +38,25 @@ priv fn project_file(folder: str) -> str needs { std.sys.Env } {
 }
 
 /// Whether a command may run without asking. A check may also get more words, such as the name of one test.
-pub fn Project.allows(p: Project, command: str) -> bool {
-    if p.commands.contains(command) || p.checks.contains(command) { return true }
-    is_simple(command) && p.checks.any({ check => command.starts_with("$check ") })
+pub fn Project.allows(p: Project, command: str, fence: Fence) -> bool {
+    if fence == .Online { return false }
+    let commands = if fence == .Open { p.open_commands.clone() } else { p.commands.clone() }
+    let checks = p.checks_in(fence)
+    if commands.contains(command) || checks.contains(command) { return true }
+    is_simple(command) && checks.any({ check => command.starts_with("$check ") })
+}
+
+/// The checks that run after changes.
+pub fn Project.checks_in(p: Project, fence: Fence) -> Vec<str> {
+    if fence == .Open { p.open_checks.clone() } else { p.checks.clone() }
+}
+
+pub fn Project.allow_command(mut p: Project, command: str, fence: Fence) {
+    if fence == .Open { p.open_commands.push(command.clone()) } else { p.commands.push(command.clone()) }
+}
+
+pub fn Project.allow_check(mut p: Project, check: str, fence: Fence) {
+    if fence == .Open { p.open_checks.push(check.clone()) } else { p.checks.push(check.clone()) }
 }
 
 /// Whether a command is one program with plain words. What a shell would make more of needs a yes.
@@ -55,11 +74,23 @@ priv fn change_permissions(theme: Theme, mut project: Project)
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty }
 {
     loop () {
-        let names = project.commands.clone()
-        let abouts = [ "runs without asking" for _ in project.commands ]
-        for check in project.checks {
+        let names: Vec<str> = []
+        let abouts: Vec<str> = []
+        for command in project.open_commands {
+            names.push(command.clone())
+            abouts.push("runs without asking")
+        }
+        for check in project.open_checks {
             names.push(check.clone())
             abouts.push("runs by itself after changes")
+        }
+        for command in project.commands {
+            names.push(command.clone())
+            abouts.push("runs in the sandbox without asking")
+        }
+        for check in project.checks {
+            names.push(check.clone())
+            abouts.push("runs in the sandbox by itself after changes")
         }
         for server in project.servers {
             names.push(server.clone())
@@ -76,6 +107,8 @@ priv fn change_permissions(theme: Theme, mut project: Project)
         let hint = "Enter takes one back, Ctrl-C leaves"
         let .Some(number) = choose(theme, "allowed", hint, Menu.with_abouts(names, abouts)) else { return }
         let gone = names[number].clone()
+        project.open_commands = [ one.clone() for one in project.open_commands if one != gone ]
+        project.open_checks = [ one.clone() for one in project.open_checks if one != gone ]
         project.commands = [ one.clone() for one in project.commands if one != gone ]
         project.checks = [ one.clone() for one in project.checks if one != gone ]
         project.servers = [ one.clone() for one in project.servers if one != gone ]

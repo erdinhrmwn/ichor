@@ -198,6 +198,11 @@ priv fn body_of(request: Request, is_counted: bool) -> str {
     let tools: Vec<WireTool> = []
     for tool in request.tools {
         let (name, description, parameters) = (tool.name(), tool.about(), tool.schema())
+        if tool == .Run {
+            let (about, schema) = about_commands(request.is_fenced)
+            description = about
+            parameters = schema
+        }
         let function = WireFunction { name, description, parameters }
         tools.push(WireTool { kind: "function", function })
     }

@@ -31,7 +31,8 @@ blood build ichor.main -o ichor           # ./ichor is ignored by Git
 ## What has to stay true
 
 - Every path from the model goes through `place`, or `place_to_change` before a write (`guard.blood`).
-- Changes and commands ask `Person.allow` first. A yes to a command is none to the same one with internet.
+- Changes and commands ask `Person.allow` first. A yes to a command is none to the same one with less
+  around it: see `Fence` in `sandbox.blood`.
 - An existing file is changed only after it was read in this session (`known`). `make_change` fails when it is no
   longer as it was when the change was planned.
 - Every tool call gets an answer, also after a stop, or servers refuse the conversation from then on.

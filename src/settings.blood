@@ -5,6 +5,8 @@ namespace ichor
 pub struct Settings {
     /// Whether the thoughts of the model are shown, where the server sends them.
     pub shows_thoughts: bool = false
+    /// Whether commands run in a sandbox.
+    pub uses_sandbox: bool = false
 }
 
 /// A file that is damaged or missing means the settings from the beginning.
@@ -19,13 +21,18 @@ priv fn settings_file() -> str needs { std.sys.Env } { "${home()}/.config/ichor/
 priv fn change_settings(theme: Theme) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty } {
     loop () {
         let now = settings()
-        let state = if now.shows_thoughts { "shown, where the server sends it" } else { "hidden" }
-        let menu = Menu.with_abouts(["thinking"], [state.clone()])
-        if choose(theme, "set", "Enter switches, Ctrl-C leaves", move menu).is_none() {
-            say("\n${noted(theme, "thinking", state)}")
+        let thinking = if now.shows_thoughts { "shown, where the server sends it" } else { "hidden" }
+        let sandbox = about_fence(now.uses_sandbox)
+        let menu = Menu.with_abouts(["thinking", "sandbox"], [thinking.clone(), sandbox.clone()])
+        let .Some(number) = choose(theme, "set", "Enter switches, Ctrl-C leaves", move menu) else {
+            say("\n${noted(theme, "thinking", thinking)}${noted(theme, "sandbox", sandbox)}")
             return
         }
-        now.shows_thoughts = !now.shows_thoughts
+        if number == 0 {
+            now.shows_thoughts = !now.shows_thoughts
+        } else {
+            now.uses_sandbox = !now.uses_sandbox
+        }
         let file = settings_file()
         try {
             std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
@@ -38,4 +45,9 @@ priv fn change_settings(theme: Theme) needs { std.sys.Fs, std.sys.Env, std.sys.S
         }
         continue()
     }
+}
+
+/// What a person has to know about the commands of a session.
+priv fn about_fence(is_fenced: bool) -> str {
+    if is_fenced { "on: commands are kept in the project" } else { "off: a command can do what you can" }
 }

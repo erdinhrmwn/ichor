@@ -61,6 +61,8 @@ pub struct Request {
     pub outer: Vec<OuterTool> = []
     /// Whether the person sees the answer as it comes.
     pub is_told: bool = true
+    /// Whether commands run in the sandbox, which the model has to know.
+    pub is_fenced: bool = false
 }
 
 /// A message of plain words.
