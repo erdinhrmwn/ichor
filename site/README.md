@@ -8,6 +8,9 @@ blood build site.main -o site
 open dist/index.html
 ```
 
+GitHub does the same and publishes the result whenever `docs/`, `exam/README.md` or `site/` change on `main`: see
+[the workflow](../.github/workflows/site.yml).
+
 The result in `dist/` is plain files, which any web server can offer. The build stops when a link between pages leads nowhere.
 
 | | |
