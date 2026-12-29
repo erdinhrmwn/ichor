@@ -1,6 +1,6 @@
 Package {
     name: "ichor"
-    version: "0.8.0"
+    version: "0.9.0"
     entry: "ichor.main"
     // For consoles of Windows: a call that turns on the colours, and three that look whether a key was pressed.
     ffi: Ffi { symbols: ["GetStdHandle", "PeekConsoleInputW", "ReadConsoleInputW"] }

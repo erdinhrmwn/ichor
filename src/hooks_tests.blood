@@ -1,0 +1,57 @@
+namespace ichor
+
+/// A line for the shell of this system.
+priv fn for_shell(posix: str, windows: str) -> str {
+    if std.os.target() is .Windows { windows.clone() } else { posix.clone() }
+}
+
+test "a hook can refuse a command before anybody is asked" {
+    provide { std.sys.Host, Stop.Never, Person.Willing } {
+        let s = session()
+        s.folder = real_path(".")?
+        s.ask_hooks("anything")?
+        let line = for_shell(
+            "case \"$$ICHOR_COMMAND\" in *push*) echo 'no pushing'; exit 1;; esac",
+            "if ($$env:ICHOR_COMMAND -like '*push*') { echo 'no pushing'; exit 1 }",
+        )
+        s.hooks.before_command = [line]
+        s.ask_hooks("git status")?
+        let refused = try s.ask_hooks("git push 'it''s'")
+        assert refused is .Err(ToolError { why }) && why.contains("no pushing")
+    }
+}
+
+test "what a hook makes of a file is what counts" {
+    provide { std.sys.Host, Stop.Never, Person.Willing } {
+        let folder = "${real_path(".")?}/.ichor-test-hooks-${std.sys.Process.pid()}"
+        std.sys.Fs.make_dir_all(folder)?
+        defer std.sys.Fs.remove_tree(folder) ?? ()
+        std.sys.write_text("$folder/a b.txt", "mine")?
+        let s = session()
+        s.folder = folder.clone()
+        let change = Change { path: "$folder/a b.txt", before: .None, after: "mine" }
+        assert s.after_change(mut change).is_empty()
+
+        s.hooks.after_change = [for_shell("cat \"$$ICHOR_FILE\"", "Get-Content $$env:ICHOR_FILE")]
+        assert s.after_change(mut change).is_empty() && change.after == "mine"
+        let format = for_shell(
+            "printf tidy > \"$$ICHOR_FILE\"",
+            "[IO.File]::WriteAllText(\"$$pwd/$$env:ICHOR_FILE\", 'tidy')",
+        )
+        s.hooks.after_change = [format, "exit 3"]
+        let note = s.after_change(mut change)
+        assert change.after == "tidy" && note.contains("read it again") && note.contains("exit status 3")
+    }
+}
+
+test "hooks come from the person alone, and a broken file runs none" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null } {
+        std.sys.Env.Test.set("HOME", "/home")
+        std.sys.Fs.make_dir_all("/home/.config/ichor")?
+        assert hooks_of().after_task.is_empty()
+        std.sys.write_text("/home/.config/ichor/hooks.json", "{\"after_task\":[\"say done\"]}")?
+        assert hooks_of().after_task == ["say done"] && hooks_of().after_change.is_empty()
+        std.sys.write_text("/home/.config/ichor/hooks.json", "{\"after_task\":")?
+        assert hooks_of().after_task.is_empty()
+    }
+}

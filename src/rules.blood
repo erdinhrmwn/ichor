@@ -1,0 +1,69 @@
+/// What holds for a project: rules in `AGENTS.md` files, and files that are kept away from agents.
+namespace ichor
+
+/// Rules that are longer than this are cut off.
+priv const MOST_RULES: u64 = 32_000
+priv const RULES_FILE: str = "AGENTS.md"
+/// Names files that no tool shows or changes, written as in a `.gitignore`.
+priv const AWAY_FILE: str = ".ichorignore"
+
+/// What stands in the `AGENTS.md` of a project.
+priv fn rules_of(folder: str) -> Option<str> needs { std.sys.Fs } {
+    let path = place(folder, RULES_FILE) catch { ToolError { .. } => return .None }
+    rules_in(path)
+}
+
+/// The rules of the person for all projects.
+priv fn own_rules() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    rules_in("${home()}/.config/ichor/$RULES_FILE")
+}
+
+priv fn rules_in(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = text_of(path) catch { ToolError { .. } => return .None }
+    if text.trim().is_empty() { .None } else { .Some(start_of(text.trim(), MOST_RULES)) }
+}
+
+/// The folders between the project and a file that have rules of their own, the outer ones first.
+priv fn folders_with_rules(project: str, whole: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let folder = folder_of(whole) ?? project.clone()
+    while folder != project && is_below(project, folder) {
+        if is_there("$folder/$RULES_FILE") { out.push(folder.clone()) }
+        folder = folder_of(folder) ?? project.clone()
+    }
+    // They were found from the inside out.
+    [ out[out.len() - 1 - i].clone() for i in 0..out.len() ]
+}
+
+/// The rules for the folder of a file that the model has not got to know yet, to stand behind an answer.
+pub fn Session.new_rules(mut s: Session, whole: str) -> str needs { std.sys.Fs } {
+    let out = ""
+    for folder in folders_with_rules(s.folder, whole) {
+        if s.ruled.contains(folder) { continue }
+        s.ruled.insert(folder.clone())
+        let name = "${folder[s.folder.len() + 1..]}/$RULES_FILE"
+        // A link in there could lead to anything.
+        let path = place(s.folder, name) catch { ToolError { .. } => continue }
+        if rules_in(path) is .Some(rules) { out.push("\n\n(Rules for this folder, from $name:)\n$rules") }
+    }
+    out
+}
+
+/// What the person keeps away from agents in this project.
+priv fn kept_away(project: str) -> walk.Ignore needs { std.sys.Fs } {
+    let rules = walk.Ignore.empty()
+    let text = std.sys.Fs.read_text("$project/$AWAY_FILE") ?? ""
+    if !text.trim().is_empty() { rules.add("", text) }
+    rules
+}
+
+/// Whether these rules name a file, or a folder around it.
+priv fn is_away(rules: walk.Ignore, path: str) -> bool {
+    if !rules.has_any_rules() { return false }
+    let at: u64 = 0
+    while (try path.find_from("/", at)).ok() is .Some(end) {
+        if rules.ignored(path[0..end], .Dir) { return true }
+        at = end + 1
+    }
+    rules.ignored(path, .File) || rules.ignored(path, .Dir)
+}

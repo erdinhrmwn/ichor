@@ -1,0 +1,71 @@
+namespace ichor
+
+test "servers with an address are found, and nothing of them is hidden" {
+    let raw = r#"{"mcpServers":{"far":{"type":"http","url":"https://a.example/mcp",
+        "headers":{"Authorization":"Bearer ${FAR_TOKEN}"}}}}"#
+    let plans = plans_in(raw, true)
+    assert plans[0].line() == r"https://a.example/mcp, with Authorization: Bearer ${FAR_TOKEN}"
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("FAR_TOKEN", "t")
+        std.sys.Env.Test.set("ICHOR_API_KEY", "mine")
+        let server = far_server(plans[0])?
+        assert server.headers == ["Authorization: Bearer t"]
+        assert server.orders(9).contains("header = \"Authorization: Bearer t\"")
+        // The key for the server of models goes nowhere else.
+        assert filled_in(r"x${ICHOR_API_KEY}") == "x"
+
+        std.sys.Env.Test.set("FAR_TOKEN", "t\nHost: evil")
+        assert (try far_server(plans[0])).is_err()
+    }
+}
+
+priv fn is_taken(address: str) -> bool needs { std.sys.Env } {
+    let plan = plans_in("{\"mcpServers\":{\"a\":{\"url\":\"$address\"}}}", false)[0].clone()
+    (try far_server(plan)).is_ok()
+}
+
+test "keys do not travel in the open" {
+    provide { std.sys.Env.Test } {
+        for address in ["https://a.example/mcp", "http://localhost:3000/mcp", "http://[::1]:3000/"] {
+            assert is_taken(address)
+        }
+        for address in ["http://a.example/mcp", "http://localhost.b.example/", "http://127.0.0.1.b.example"] {
+            assert !is_taken(address)
+        }
+    }
+}
+
+/// A word before the answer, a comment, a message about something else, and an answer in two lines.
+priv const STREAM_PARTS: [str; 6] = [
+    "HTTP/1.1 100 Continue\r\n\r\nHTTP/2 200\r\ncontent-type: text/event-stream\r\n"
+    "Mcp-Session-Id: s1\r\n\r\n: hi\n\nevent: message\n"
+    "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n"
+    "data: {\"jsonrpc\":\"2.0\",\"id\":1,\n"
+    "data: \"result\":{\"a\":1}}\r\n"
+    "\r\n"
+]
+
+test "an answer is found in a stream, however it is cut" {
+    let id = jsonrpc.Id.int(1)
+    let bytes = std.bytes.of_str(std.text.join(STREAM_PARTS.to_vec(), ""))
+    for cut in 0..bytes.len() {
+        let hearing = Hearing {}
+        let early = hearing.hear(bytes[0..cut], id)?
+        assert early.is_none()
+        let .Some(answer) = hearing.hear(bytes, id)? else { assert false }
+        assert answer.encode() == "{\"a\":1}"
+        let .Some(head) = hearing.head else { assert false }
+        assert head.session == "s1" && head.status == 200
+    }
+    let other = Hearing {}
+    assert other.hear(bytes, jsonrpc.Id.int(2))?.is_none()
+}
+
+test "a refusal says what to do" {
+    let raw = "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n\r\ngone"
+    let .Some((head, start)) = head_in(raw) else { assert false }
+    assert head.status == 404 && !head.is_stream && raw[start..] == "gone"
+    assert head_in("HTTP/1.1 200 OK\r\nA: b\r\n").is_none() && head_in("").is_none()
+    assert head_in("x\r\n\r\n") is .Some((odd, _)) && odd.status == 0
+    assert refusal_of(401, "").contains("headers") && refusal_of(500, "oh") == "status 500: oh"
+}

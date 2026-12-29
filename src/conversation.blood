@@ -1,8 +1,6 @@
 /// The conversation: one task after the other, and the commands between them.
 namespace ichor
 
-/// Rules of a project that are longer than this are cut off.
-priv const MOST_RULES: u64 = 32_000
 /// The status of a program that ends by Ctrl-C.
 priv const STOPPED: u8 = 130
 
@@ -19,28 +17,29 @@ pub struct Desk {
     pub began: str
     /// Tools of the servers, once these were started.
     pub outer: Option<Vec<OuterTool>> = .None
+    /// The branch of the worktree, when it works in one.
+    pub branch: str = ""
+    /// Whether a program reads what it writes.
+    pub is_for_program: bool = false
     /// What the person finds in the input next.
     pub draft: str = ""
 }
 
 /// A session that knows the rules of the project, if it has any.
-priv fn begin(folder: str, model: Offer, is_fenced: bool) -> Session needs { std.sys.Fs, std.sys.Env } {
+priv fn begin(folder: str, model: Offer, is_fenced: bool) -> Session
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
     let session = Session.new(folder, model.name, ALL_TOOLS)
     session.use_model(model)
     session.is_fenced = is_fenced
     session.project = project_of(folder)
     session.effort = settings().effort
-    if rules_of(folder) is .Some(rules) { session.follow(rules) }
+    session.hooks = hooks_of()
+    if own_rules() is .Some(rules) { session.follow(OWN_RULES_TITLE, rules) }
+    if rules_of(folder) is .Some(rules) { session.follow(RULES_TITLE, rules) }
     session.learn_checks(checks_of(folder))
     session.learn_skills(skills_of(folder))
     session
-}
-
-/// What stands in the AGENTS.md of a project.
-priv fn rules_of(folder: str) -> Option<str> needs { std.sys.Fs } {
-    let path = place(folder, "AGENTS.md") catch { ToolError { .. } => return .None }
-    let text = text_of(path) catch { ToolError { .. } => return .None }
-    if text.trim().is_empty() { .None } else { .Some(start_of(text.trim(), MOST_RULES)) }
 }
 
 /// Works on one task, or on one after the other when none is given.
@@ -168,10 +167,21 @@ priv fn do_task(mut session: Session, task: str, beside: str, mut desk: Desk) ->
             ending = .Ok(.None)
         }
     }
+    if ending is .Ok(.Some(.Answered(_))) {
+        let _ = run_hooks(desk.folder, session.hooks.after_task, "", "", session.fence(false))
+    }
     Person.tell(.TaskEnds { is_stopped: ending is .Ok(.Some(.Stopped)) })
     keep(desk.began, session.record()) catch {
         std.sys.IoError { kind, .. } => {
             let _ = complain("this conversation cannot be kept: $kind")
+        }
+    }
+    if desk.is_for_program {
+        say_end(ending, session.used)
+        return match ending {
+            .Ok(.Some(.Answered(_))) => 0
+            .Ok(.Some(.Stopped)) => STOPPED
+            _ => 1
         }
     }
     match ending {
@@ -407,7 +417,8 @@ priv fn facts(theme: Theme, desk: Desk, session: Session) -> str {
     let folder = noted(theme, "folder", desk.folder)
     let rules = if session.has_rules() { noted(theme, "rules", "AGENTS.md") } else { "" }
     let sandbox = noted(theme, "sandbox", about_fence(session.is_fenced))
-    "$server$model$folder$sandbox$rules"
+    let branch = if desk.branch.is_empty() { "" } else { noted(theme, "branch", desk.branch) }
+    "$server$model$folder$branch$sandbox$rules"
 }
 
 /// What a conversation was about in the end, as several can begin in the same way.

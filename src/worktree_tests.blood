@@ -1,0 +1,49 @@
+namespace ichor
+
+test "work beside the project is on a branch of its own, and the same name finds it again" {
+    provide { std.sys.Host } {
+        let base = "${real_path(".")?}/.ichor-test-worktree-${std.sys.Process.pid()}"
+        let shop = "$base/code/shop"
+        std.sys.Fs.make_dir_all(shop)?
+        std.sys.Fs.make_dir_all("$base/home/.config/ichor/projects")?
+        defer std.sys.Fs.remove_tree(base) ?? ()
+        write_files(shop, ["a.txt", "api/b.txt"])?
+        let_git(shop, ["init", "-q"])?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("HOME", "$base/home")
+            let early = try worktree_for(shop, "login")
+            assert early is .Err(ToolError { why }) && why.contains("first commit")
+        }
+        let_git(shop, ["add", "."])?
+        let_git(shop, ["config", "user.name", "a"])?
+        let_git(shop, ["config", "user.email", "a@example.com"])?
+        let_git(shop, ["config", "commit.gpgsign", "false"])?
+        let_git(shop, ["commit", "-q", "-m", "x"])?
+        std.sys.write_text("$shop/a.txt", "not committed")?
+
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("HOME", "$base/home")
+            let known = project_of(shop)
+            known.keep() { mut p => p.allow_command("ls", .Open) }
+            let tree = worktree_for(shop, "login")?
+            assert tree.branch == "ichor/login" && tree.folder == "$base/home/.ichor/worktrees/shop/login"
+            assert std.sys.Fs.read_text("${tree.folder}/a.txt")? == "a.txt"
+            assert project_of(tree.folder).allows("ls", .Open)
+            assert differences_of(tree.folder)?.is_empty()
+
+            std.sys.write_text("${tree.folder}/a.txt", "changed there")?
+            assert differences_of(tree.folder)?.len() == 1
+            assert std.sys.Fs.read_text("$shop/a.txt")? == "not committed"
+            // Also from a folder within, and from the worktree itself.
+            assert worktree_for("$shop/api", "login")?.folder == "${tree.folder}/api"
+            assert worktree_for(tree.folder, "login")?.folder == tree.folder
+            assert worktree_for(tree.folder, "other")?.folder == "$base/home/.ichor/worktrees/shop/other"
+        }
+    }
+}
+
+test "names of worktrees are plain" {
+    for name in ["login", "fix-12", "A_b"] { assert is_worktree_name(name) }
+    for name in ["", "-b", "a/b", "..", "a b", "a;b", "é"] { assert !is_worktree_name(name) }
+    assert !is_worktree_name("x".replace("x", "0123456789012345678901234567890123456789x"))
+}

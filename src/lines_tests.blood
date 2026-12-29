@@ -1,0 +1,25 @@
+namespace ichor
+
+test "programs are told each event in one line" {
+    provide { std.sys.Stdio.Capture } {
+        provide { Person.InLines("/project") } {
+            Person.tell(.Begins)
+            Person.tell(.Says("Two\n"))
+            Person.tell(.Says("lines."))
+            Person.tell(.Ends)
+            let change = Change { path: "/project/src/a.txt", before: .None, after: "x" }
+            assert Person.allow(.Change(change)) == .Yes
+            assert Person.allow(.Start { command: "ls", fence: .Open, stays: false }) == .No
+            assert Person.allow(.Start { command: "ls", fence: .Sandbox, stays: false }) == .Yes
+        }
+        say_end(.Ok(.Some(.Answered("x"))), Usage { prompt_tokens: 5, completion_tokens: 2 })
+        say_end(.Err(ModelError.Unreachable("no route")), Usage {})
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        assert lines.len() == 5
+        assert lines[0] == "{\"type\":\"text\",\"text\":\"Two\\nlines.\"}"
+        assert lines[1] == "{\"type\":\"change\",\"path\":\"src/a.txt\"}"
+        assert lines[2] == "{\"type\":\"command\",\"command\":\"ls\"}"
+        assert lines[3].contains("\"end\":\"answered\"") && lines[3].contains("\"tokens\":7")
+        assert lines[4].contains("\"end\":\"failed\"") && lines[4].contains("no route")
+    }
+}

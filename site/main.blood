@@ -27,7 +27,7 @@ priv fn pages() -> Vec<Page> {
         Page {
             source: "../docs/extend.md"
             name: "extend"
-            title: "Skills and tool servers"
+            title: "Rules, skills and tool servers"
             about: "Teach Ichor something new with AGENTS.md, skills and tool servers."
         }
         Page {

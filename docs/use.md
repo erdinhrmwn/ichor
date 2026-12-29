@@ -95,6 +95,25 @@ Some questions take reading a lot of files. For those the model can send out up 
 
 These agents cannot change files, run commands or send out agents of their own. You see by its title what each one looks for. The tokens they use count towards your session.
 
+## Work beside your project
+
+```bash
+ichor --worktree login "Add a page to log in"
+```
+
+This works in a folder of its own, `~/.ichor/worktrees/PROJECT/login`, on the branch `ichor/login`. So you can go on in your project meanwhile, or let several of them work at once. The same name goes on there later, and `/resume` lists its conversations.
+
+It is a worktree of Git, and begins with your last commit. What you have not committed is not in it, and neither are files that Git ignores, such as `node_modules` and `.env`. What you allowed in the project is allowed there too.
+
+When you like the result, commit it there, and take it over in your project:
+
+```bash
+git merge ichor/login
+git worktree remove ~/.ichor/worktrees/PROJECT/login
+```
+
+In the [sandbox](safety.md#the-sandbox) Ichor cannot commit there, as the repository itself is outside of that folder.
+
 ## Go back, or another way
 
 `/rewind` lists your tasks, and takes you back to just before one of them: with the conversation and the files, or with one of the two. The words of that task are in the input again, so you can ask in another way. The conversation that you left stays in `/resume`.
@@ -178,3 +197,25 @@ ichor --yes --model NAME "Update the changelog for the last release."
 ```
 
 This allows file changes in the folder, and commands in the [sandbox](safety.md#the-sandbox). The internet, pages of the web and tool servers stay off limits. Use it on a copy or a branch that you can throw away.
+
+For programs that start Ichor, add `--json`. Each line is then one event:
+
+```json
+{"type":"tool","text":"src/price.ts","tool":"read_file"}
+{"type":"change","path":"src/price.ts"}
+{"type":"command","command":"npm test"}
+{"type":"output","output":"12 passed","end":"exit status 0"}
+{"type":"text","text":"The tax was added twice. It is fixed."}
+{"type":"end","end":"answered","tokens":18200,"cached":0}
+```
+
+| `type` | Tells |
+|---|---|
+| `text` | what the model says |
+| `tool`, `change`, `command` | what it does |
+| `output`, `check` | what a command, a check or a hook wrote |
+| `refused` | what it was not allowed to do, or what did not work |
+| `lost`, `model` | that the connection was lost, or that the spare model goes on |
+| `end` | how it ended: `answered`, `stopped`, `limit` or `failed`. It is always the last line |
+
+More kinds may come later, so skip those that you do not know. The exit status is 0 when the task was answered.

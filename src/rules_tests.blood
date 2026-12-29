@@ -1,0 +1,52 @@
+namespace ichor
+
+test "files that the person keeps away are seen by no tool" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        write_files("/project", ["a.txt", "data/b.csv", "data/deep/c.csv", "docs/plan.md", "docs/open.md"])?
+        std.sys.write_text("/project/.ichorignore", "data/\n/docs/plan.md\n")?
+        for path in ["data", "data/b.csv", "data/deep/c.csv", "docs/plan.md", "docs/../data/b.csv"] {
+            assert (try place("/project", path)).is_err()
+        }
+        assert place("/project", "docs/open.md")? == "/project/docs/open.md"
+        assert files_below("/project", ".")? == [".ichorignore", "a.txt", "docs/open.md"]
+        assert (try place_to_change("/project", ".ichorignore")).is_err()
+        assert (try place_to_change("/project", "a.txt")).is_ok()
+    }
+}
+
+priv fn read(path: str) -> Message { calls("read_file", "{\"path\":\"$path\"}") }
+
+test "a folder tells its own rules once, together with the first file in it" {
+    let script = [read("a.txt"), read("api/v1/b.txt"), read("api/v1/c.txt"), says("Done.")]
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Jobs.Script,
+        Model.Script(script.to_vec()),
+        Person.Willing,
+    } {
+        write_files("/project", ["a.txt", "AGENTS.md", "api/AGENTS.md", "api/v1/b.txt", "api/v1/c.txt"])?
+        let s = session()
+        let _ = s.work("Look")?
+        let answers = [ one.words() for one in s.messages if one.role == .Tool ]
+        assert !answers[0].contains("Rules") && !answers[2].contains("Rules")
+        assert answers[1].ends_with("(Rules for this folder, from api/AGENTS.md:)\napi/AGENTS.md")
+    }
+}
+
+test "the rules of the person stand before those of the project" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null } {
+        std.sys.Env.Test.set("HOME", "/home")
+        write_files("/home/.config/ichor", ["AGENTS.md"])?
+        std.sys.write_text("/home/.config/ichor/AGENTS.md", "Answer in French.")?
+        write_files("/project", ["AGENTS.md"])?
+        let words = begin("/project", Offer { name: "m" }, false).messages[0].words()
+        let own = words.find("Answer in French.")?
+        assert own < words.find(RULES_TITLE)?
+    }
+}

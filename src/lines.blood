@@ -1,0 +1,113 @@
+/// What a session does, as one line of JSON for each event, for programs that start Ichor.
+namespace ichor
+
+@derive(std.Json)
+priv struct EventLine {
+    @std.Json(rename: "type")
+    kind: str
+    @std.Json(omit_empty)
+    text: Option<str> = .None
+    @std.Json(omit_empty)
+    tool: Option<str> = .None
+    @std.Json(omit_empty)
+    path: Option<str> = .None
+    @std.Json(omit_empty)
+    command: Option<str> = .None
+    @std.Json(omit_empty)
+    output: Option<str> = .None
+    @std.Json(omit_empty)
+    end: Option<str> = .None
+    @std.Json(omit_empty)
+    passed: Option<bool> = .None
+    @std.Json(omit_empty)
+    tokens: Option<u64> = .None
+    @std.Json(omit_empty)
+    cached: Option<u64> = .None
+}
+
+priv fn say_line(line: EventLine) needs { std.sys.Stdio } { say("${std.json.encode(line)}\n") }
+
+/// The same rights as for other scripts, but told in lines of JSON.
+pub layer Person.InLines(move folder: str): Person needs { std.sys.Stdio } {
+    let words: std.sync.Mutex<str> = std.sync.Mutex.new("")
+
+    fn allow(question: Question) -> Verdict {
+        let verdict = answer_in_script(question)
+        if verdict == .Yes {
+            if line_of_question(folder, question) is .Some(line) { say_line(line) }
+        }
+        verdict
+    }
+    fn tell(event: Event) {
+        match event {
+            .Begins => std.sync.Mutex.with(words) { mut w => w = "" }
+            .Says(more) => std.sync.Mutex.with(words) { mut w => w.push(more) }
+            .Ends => {
+                let text = std.sync.Mutex.with(words) { mut w => without_next(w).trim() }
+                if !text.is_empty() { say_line(EventLine { kind: "text", text: .Some(text) }) }
+            }
+            other => if line_of_event(other) is .Some(line) { say_line(line) }
+        }
+    }
+}
+
+priv fn line_of_question(folder: str, question: Question) -> Option<EventLine> {
+    match question {
+        .Change(change) => {
+            let is_inside = is_below(folder, change.path)
+            let path = if is_inside { change.path[folder.len() + 1..].clone() } else { change.path.clone() }
+            .Some(EventLine { kind: "change", path: .Some(path) })
+        }
+        .Start { command, .. } => .Some(EventLine { kind: "command", command: .Some(command.clone()) })
+        _ => .None
+    }
+}
+
+priv fn line_of_event(event: Event) -> Option<EventLine> {
+    match event {
+        .Uses { tool, about } => .Some(EventLine {
+            kind: "tool"
+            tool: .Some(tool.name())
+            text: .Some(about.clone())
+        })
+        .Ran { output, end, .. } => .Some(EventLine {
+            kind: "output"
+            output: .Some(output.clone())
+            end: .Some(end.clone())
+        })
+        .Checked { command, is_passed, output, .. } => .Some(EventLine {
+            kind: "check"
+            command: .Some(command.clone())
+            passed: .Some(is_passed)
+            output: .Some(output.clone())
+        })
+        .Failed { tool, why } => .Some(EventLine {
+            kind: "refused"
+            tool: .Some(tool.name())
+            text: .Some(why.clone())
+        })
+        .AsksAgain { why, .. } => .Some(EventLine { kind: "lost", text: .Some(why.clone()) })
+        .Switches { model, why } => .Some(EventLine {
+            kind: "model"
+            text: .Some("$model goes on: $why")
+        })
+        _ => .None
+    }
+}
+
+/// The last line: how it ended, and what that took.
+priv fn say_end(ending: std.Result<Option<Ending>, ModelError>, used: Usage) needs { std.sys.Stdio } {
+    let (end, text): (str, Option<str>) = match ending {
+        .Ok(.Some(.Answered(_))) => ("answered", .None)
+        .Ok(.Some(.Stopped)) => ("stopped", .None)
+        .Ok(_) => ("limit", .None)
+        .Err(problem) => ("failed", .Some(words_of(problem)))
+    }
+    say_line(EventLine {
+        kind: "end"
+        end: .Some(end)
+        text
+        tokens: .Some(used.total())
+        cached: .Some(used.cached_tokens)
+    })
+}

@@ -193,6 +193,12 @@ priv fn with_variable(name: str, value: str, line: str) -> str {
     if std.os.target() is .Windows { "$$env:$name = '$value'\n$line" } else { "$name=$value $line" }
 }
 
+/// The same for any value, and for all of the line.
+priv fn with_setting(name: str, value: str, line: str) -> str {
+    if std.os.target() is .Windows { return "$$env:$name = '${value.replace("'", "''")}'\n$line" }
+    "export $name='${value.replace("'", "'\\''")}'\n$line"
+}
+
 /// A program that a person named. On Windows many of them, such as npx, are scripts that only `cmd` can
 /// start.
 priv fn program_named(name: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } {

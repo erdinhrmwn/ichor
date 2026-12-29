@@ -2,12 +2,13 @@
 namespace ichor
 
 /// The same as in `package.blood`: `tools/release.sh` makes sure of that.
-priv const VERSION: str = "0.8.0"
+priv const VERSION: str = "0.9.0"
 
 priv const HELP: str = """
     Ichor, a coding agent for the terminal.
 
-    Usage: ichor [--sandbox] [--yes] [--model NAME] [TASK]
+    Usage: ichor [--sandbox] [--worktree NAME] [--model NAME] [TASK]
+           ichor --yes [--json] [--worktree NAME] [--model NAME] TASK
            ichor setup
            ichor update
            ichor --version
@@ -18,9 +19,14 @@ priv const HELP: str = """
     A command that you allow can do what you can. With --sandbox it is kept in the project, away from keys and
     from the internet. /settings turns that on for good.
 
+    With --worktree it works beside your project: in a folder of its own under ~/.ichor/worktrees, with the
+    files of your last commit, on the branch ichor/NAME. The same name goes on there later.
+
     With --yes it works on the task without asking, for scripts. Changes in the folder and commands in the
     sandbox are allowed then. The internet and servers for tools are not. --model takes another model than
     the one that is remembered, for this time only.
+
+    --json is for programs, together with --yes: each event is one line of JSON then.
 
     While it asks, / shows what else it can do, such as going on with an earlier conversation.
 
@@ -61,16 +67,23 @@ pub fn main() -> u8 {
             provide { std.tasks.PoolTasks } { return work_as_keeper() }
         }
         let is_script = false
+        let is_for_program = false
         let wanted = ""
+        let beside = ""
         let is_fenced = settings().uses_sandbox && has_sandbox()
         let words = args.clone()
         while !words.is_empty() {
             let taken: u64 = 1
             match words[0] {
                 "--yes" => is_script = true
+                "--json" => is_for_program = true
                 "--sandbox" => {
                     if !has_sandbox() { return complain("there is no sandbox on Windows yet") }
                     is_fenced = true
+                }
+                "--worktree" if words.len() > 1 => {
+                    beside = words[1].clone()
+                    taken = 2
                 }
                 "--model" if words.len() > 1 => {
                     wanted = words[1].clone()
@@ -82,19 +95,37 @@ pub fn main() -> u8 {
         }
         // Nobody looks at the commands of a script, so there is always something around them.
         if is_script { is_fenced = true }
+        if is_for_program && !is_script { return complain("--json needs --yes: see --help") }
         if is_script && words.is_empty() { return complain("--yes needs a task: see --help") }
         if words.len() > 0 && words[0].starts_with("-") {
             return complain("there is no option ${words[0]}: see --help")
         }
         let folder = project_folder() catch { ToolError { why } => return complain(why) }
+        let branch = ""
+        if !beside.is_empty() {
+            let tree = worktree_for(folder, beside) catch { ToolError { why } => return complain(why) }
+            folder = tree.folder.clone()
+            branch = tree.branch.clone()
+        }
         let theme = theme_for(std.sys.Stdio.is_tty(1))
         let .Some(server) = server_to_use(theme, !is_script) else { return 1 }
         let place = server.base.clone()
         let task = std.text.join(words, " ")
         let began = name_for_now()
         let desk = Desk { server: place, folder: folder.clone(), theme: theme.clone(), is_fenced, began }
+        desk.is_for_program = is_for_program
+        desk.branch = branch
         try {
-            if is_script {
+            if is_for_program {
+                provide {
+                    Stop.AtCtrlC,
+                    Person.InLines(folder),
+                    Model.Live(server.clone()),
+                    Helpers.Live(move server),
+                    Jobs.Live,
+                    Outer.Live,
+                } { work_at(mut desk, task, wanted) }
+            } else if is_script {
                 provide {
                     Stop.AtCtrlC,
                     Keys.Nobody,
@@ -145,7 +176,7 @@ priv fn work_at(mut desk: Desk, task: str, wanted: str) -> u8
     let .Some(model) = found else { return 1 }
     let session = begin(desk.folder, model, desk.is_fenced)
     session.spare = spare_model(desk.server)
-    say(greeting(desk, session))
+    if !desk.is_for_program { say(greeting(desk, session)) }
     talk(mut session, task, mut desk)
 }
 

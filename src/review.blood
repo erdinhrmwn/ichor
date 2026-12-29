@@ -45,7 +45,8 @@ priv fn review(mut session: Session, desk: Desk)
         }
     }
     // Secrets are for no model, also not when they have changed.
-    let patches = [ one.patch() for one in all if !is_secret(one.path) ]
+    let away = kept_away(desk.folder)
+    let patches = [ one.patch() for one in all if !is_secret(one.path) && !is_away(away, one.path) ]
     if patches.is_empty() {
         let _ = complain("nothing is different from the last commit")
         return
@@ -55,7 +56,7 @@ priv fn review(mut session: Session, desk: Desk)
 
     let agent = Session.new(desk.folder, session.model_name(), [.ReadFile, .ListFiles, .Search])
     agent.messages = [Message.new(.System, "$REVIEW\nThe folder of the project is ${desk.folder}.")]
-    if rules_of(desk.folder) is .Some(rules) { agent.follow(rules) }
+    if rules_of(desk.folder) is .Some(rules) { agent.follow(RULES_TITLE, rules) }
     agent.use_model(session.offer())
     agent.limits = REVIEW_LIMITS
     agent.begin("Review this change:\n\n${start_of(std.text.join(patches, "\n"), MOST_REVIEWED)}")

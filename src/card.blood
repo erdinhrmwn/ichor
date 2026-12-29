@@ -81,7 +81,9 @@ priv fn command_card(theme: Theme, command: str, fence: Fence, stays: bool, widt
 
 /// A server that a project wants to have started.
 priv fn server_card(theme: Theme, name: str, line: str, width: u64) -> str {
-    let words = "This project starts it. It is not in the sandbox, and can do what you can."
+    let is_far = line.starts_with("https://") || line.starts_with("http://")
+    let starts = "This project starts it. It is not in the sandbox, and can do what you can."
+    let words = if is_far { "This project uses it. It gets to see what its tools are given." } else { starts }
     let warning = "${theme.accent}$words${theme.plain}"
     let body = card_body(theme, [visible(line), warning], width)
     "\n${card_top(theme, "start", "$name, a server for tools")}$body${card_end(theme, "")}"

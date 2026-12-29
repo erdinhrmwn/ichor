@@ -13,7 +13,8 @@ A model can be wrong, and a file it reads can try to mislead it. So the limits b
 | Running a command | Yes, and shows all of it |
 | Reading a page of the web | Yes, once for each server that you allow for longer |
 | Using a tool of a tool server | Yes, and shows what it is given |
-| Starting a tool server that a project asks for | Yes. Return means no here |
+| Starting or using a tool server that a project asks for | Yes. Return means no here |
+| Running your own [hooks](extend.md#hooks) | No |
 
 When nobody can answer, as in a script without `--yes`, the answer is no.
 
@@ -21,7 +22,7 @@ Some answers last longer than once. `a` allows the same command until the sessio
 
 ## What Ichor keeps to
 
-**Files.** Its own tools only touch the folder where you started it, and do not follow links out of it. The one exception is an image that you name yourself. They neither show nor change files that usually hold secrets, such as `.env` and private keys, and never edit `.git`.
+**Files.** Its own tools only touch the folder where you started it, and do not follow links out of it. The one exception is an image that you name yourself. They neither show nor change files that usually hold secrets, such as `.env` and private keys, or that you name in [`.ichorignore`](extend.md#keep-files-away). They never edit `.git`.
 
 **Commands.** A command that you allow can do what you can. It can read your keys, change files anywhere, and use the internet. So your yes is what protects you: read a command before you give it. It ends after three minutes, or when you press Ctrl-C. One that you allow in the background goes on until it is stopped or you leave.
 
@@ -79,7 +80,7 @@ With a graphical desktop on X11, a command that may use the internet may also be
 
 - **A command that you allow without the sandbox** can do anything that you can.
 - **A command with internet access** can send away whatever it can read, also in the sandbox.
-- **Tool servers** run outside of the sandbox, with all your rights.
+- **Tool servers** on your computer run outside of the sandbox, with all your rights. Those on the web see what their tools are given.
 - **Your server** receives everything that the model reads.
 
 ## What is stored
@@ -92,6 +93,7 @@ All of this stays on your computer, in `~/.config/ichor`, readable only by you:
 | `projects/` | What you allowed in each project |
 | `.env` | The address of your server, and the key |
 | `models.json`, `settings.json` | The model you chose, and your settings |
+| `AGENTS.md`, `hooks.json`, `mcp.json` | Rules, hooks and tool servers, if you wrote any |
 | `pasted/` | Images that you pasted, for a week |
 | `newest` | What GitHub said about the newest version |
 

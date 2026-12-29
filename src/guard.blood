@@ -20,6 +20,9 @@ priv fn place(folder: str, path: str) -> str needs { std.sys.Fs } fails { ToolEr
     let whole = std.path.normalize_in(.Posix, if is_full(given) { given } else { "$folder/$given" })
     if !is_below(folder, whole) { fail ToolError { why: "$path is outside of the project" } }
     if is_secret(whole) { fail ToolError { why: "$path may hold secrets, and is not for tools" } }
+    if whole != folder && is_away(kept_away(folder), whole[folder.len() + 1..]) {
+        fail ToolError { why: "the person keeps $path away from agents, in $AWAY_FILE" }
+    }
 
     // What does not exist yet cannot be a link, but a folder above it can.
     let known = whole.clone()
@@ -39,6 +42,7 @@ priv fn place_to_change(folder: str, path: str) -> str needs { std.sys.Fs } fail
     let small = std.text.lower(whole)
     let is_git = small.ends_with("/.git") || small.contains("/.git/")
     if is_git { fail ToolError { why: "$path belongs to Git, and is not changed by hand" } }
+    if small.ends_with("/$AWAY_FILE") { fail ToolError { why: "only the person changes $path" } }
     whole
 }
 

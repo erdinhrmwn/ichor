@@ -36,7 +36,7 @@ The first time it asks for the address of your server and the key, which it keep
 | [Get started](docs/start.md) | installing, settings, and what to do when something goes wrong |
 | [Everyday use](docs/use.md) | questions, modes, checks, commands and keys |
 | [Safety](docs/safety.md) | what needs your yes, and what Ichor does not protect you from |
-| [Skills and tool servers](docs/extend.md) | teaching it something new |
+| [Rules, skills and tool servers](docs/extend.md) | teaching it something new, and hooks |
 | [The exam](exam/README.md) | ten tasks to try it with a real model, also beside other agents |
 
 The same pages as a website: <https://erdinhrmwn.github.io/ichor/>. How it is built: [site](site/README.md).
@@ -65,6 +65,10 @@ ICHOR_FROM="file://$PWD/dist" ./install.sh
 | `files.blood`, `edit.blood`, `find.blood`, `shell.blood` | what the tools do |
 | `jobs.blood` | commands that go on in the background |
 | `page.blood`, `html.blood` | pages of the web, and turning them into text |
+| `outer.blood`, `far.blood` | tool servers on this computer, and behind a web address |
+| `rules.blood`, `hooks.blood` | `AGENTS.md`, files kept away, and commands of the person that run by themselves |
+| `worktree.blood` | work beside the project |
+| `lines.blood` | events as lines of JSON |
 | `update.blood` | new versions of Ichor |
 | `guard.blood` | which files are allowed |
 | `voice.blood`, `card.blood` | what goes on while it works, and cards for changes and commands |

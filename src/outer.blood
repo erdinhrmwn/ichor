@@ -1,5 +1,5 @@
-/// Tools of other programs, by the Model Context Protocol: each server is a program that Ichor starts, and
-/// that tells what it can do.
+/// Tools of other programs, by the Model Context Protocol: each server is a program that Ichor starts, or one
+/// behind a web address, and tells what it can do.
 namespace ichor
 
 /// The version of the protocol that is asked for. Servers answer with the one that they speak.
@@ -8,14 +8,19 @@ priv const PROTOCOL: str = "2025-06-18"
 priv const START_PATIENCE: u64 = 60
 priv const CALL_PATIENCE: u64 = 120
 priv const MOST_BYTES: u64 = 8_000_000
+/// Long lists come in parts. A server that never ends its list is not asked forever.
+priv const MOST_PARTS: u64 = 20
 /// Servers of models do not take more tools than this, and no longer names.
 priv const MOST_OUTER: u64 = 100
 priv const LONGEST_TOOL: u64 = 64
 priv const LONGEST_ABOUT: u64 = 1000
 
-/// How to start a server, as a settings file says.
+/// How to start or reach a server, as a settings file says.
 pub struct ServerPlan {
     pub name: str
+    /// Where it is reached. Empty for one that is started here.
+    pub address: str = ""
+    pub headers: Vec<(str, str)> = []
     pub command: str
     pub args: Vec<str>
     /// Names and values, as they are written down: `${NAME}` is not filled in yet.
@@ -47,7 +52,13 @@ priv struct WireServers {
 }
 
 @derive(std.Json)
-priv struct WireServer { command: str = "", args: Vec<str> = [], env: Map<str, str> = Map.new() }
+priv struct WireServer {
+    command: str = ""
+    args: Vec<str> = []
+    env: Map<str, str> = Map.new()
+    url: str = ""
+    headers: Map<str, str> = Map.new()
+}
 
 /// The servers of the person, and those that a project wants.
 priv fn plans_of(folder: str) -> Vec<ServerPlan> needs { std.sys.Fs, std.sys.Env } {
@@ -64,17 +75,32 @@ priv fn plans_in(text: str, is_from_project: bool) -> Vec<ServerPlan> {
     let out: Vec<ServerPlan> = []
     for name in wire.servers.keys_view() {
         let .Some(server) = wire.servers.get_cloned(name) else { continue }
-        // Servers that are reached by an address are not supported.
-        if server.command.is_empty() { continue }
-        let env = [ (key.clone(), server.env.get_cloned(key) ?? "") for key in server.env.keys_view() ]
         let (command, args) = (server.command.clone(), server.args.clone())
-        out.push(ServerPlan { name: name.clone(), command, args, env, is_from_project })
+        if command.is_empty() && server.url.is_empty() { continue }
+        out.push(ServerPlan {
+            name: name.clone()
+            address: if command.is_empty() { server.url.clone() } else { "" }
+            headers: pairs_in(server.headers)
+            command
+            args
+            env: pairs_in(server.env)
+            is_from_project
+        })
     }
     out
 }
 
-/// All that is started, in one line. A yes counts for exactly this.
+priv fn pairs_in(map: Map<str, str>) -> Vec<(str, str)> {
+    [ (key.clone(), map.get_cloned(key) ?? "") for key in map.keys_view() ]
+}
+
+/// All that is started or sent, in one line. A yes counts for exactly this.
 pub fn ServerPlan.line(p: ServerPlan) -> str {
+    if !p.address.is_empty() {
+        let parts: Vec<str> = [p.address.clone()]
+        for (name, value) in p.headers { parts.push("$name: $value") }
+        return std.text.join(parts, ", with ")
+    }
     let parts = [ "$name=$value" for (name, value) in p.env ]
     parts.push(p.command.clone())
     for arg in p.args { parts.push(if arg.contains(" ") { "'$arg'" } else { arg.clone() }) }
@@ -93,7 +119,8 @@ priv fn filled_in(text: str) -> str needs { std.sys.Env } {
         out.push(text[at..start])
         if end == text.len() { return "$out${text[start..]}" }
         let name = text[start + NAME_START.len()..end].clone()
-        out.push(std.sys.Env.var(name) ?? "")
+        // The key for the server of models is for that one alone.
+        if !name.starts_with("ICHOR_") { out.push(std.sys.Env.var(name) ?? "") }
         at = end + 1
         continue()
     }
@@ -102,7 +129,7 @@ priv fn filled_in(text: str) -> str needs { std.sys.Env } {
 /// A server that runs.
 priv linear struct OuterServer { name: str, child: std.sys.IoChild, rest: std.bytes.Bytes, calls: u64 }
 
-priv linear struct Held { servers: Vec<OuterServer> }
+priv linear struct Held { servers: Vec<OuterServer>, far: Vec<FarServer> }
 
 /// Keeps the servers running until the end. They are not in the sandbox: the person has chosen them.
 pub layer Outer.Live: Outer
@@ -112,6 +139,12 @@ pub layer Outer.Live: Outer
     defer end_servers(move held)
 
     fn start(plan: ServerPlan, folder: str) -> Vec<OuterTool> fails { ToolError } {
+        if !plan.address.is_empty() {
+            let far = far_server(plan)?
+            let offered = far.meet()?
+            std.sync.Mutex.with(held) { mut h => h.far.push(far.clone()) }
+            return offered
+        }
         let server = start_server(plan, folder)?
         let tools = try greet(mut server)
         if tools.is_err() {
@@ -125,6 +158,9 @@ pub layer Outer.Live: Outer
         std.sync.Mutex.with(held) { mut h =>
             for i in 0..h.servers.len_linear() {
                 if h.servers[i].name == server { return use_server(mut h.servers[i], tool, arguments)? }
+            }
+            for i in 0..h.far.len() {
+                if h.far[i].name == server { return h.far[i].use_tool(tool, arguments)? }
             }
             fail ToolError { why: "the server $server does not run" }
         }
@@ -140,11 +176,12 @@ pub layer Outer.Nobody: Outer {
 }
 
 priv fn no_servers() -> std.sync.Mutex<Held> {
-    std.sync.Mutex.new(Held { servers: Vec.new_linear<OuterServer>() })
+    std.sync.Mutex.new(Held { servers: Vec.new_linear<OuterServer>(), far: [] })
 }
 
 priv fn end_servers(move held: std.sync.Mutex<Held>) needs { std.sys.Process } {
-    let Held { servers } = std.sync.Mutex.into_inner(move held)
+    let Held { servers, far } = std.sync.Mutex.into_inner(move held)
+    for one in far { leave(one) }
     servers.drain_with { move server => end_server(move server) }
 }
 
@@ -175,29 +212,35 @@ priv fn greet(mut server: OuterServer) -> Vec<OuterTool>
     needs { std.sys.Clock, Stop, Person }
     fails { ToolError }
 {
-    let who = "\"clientInfo\":{\"name\":\"ichor\",\"version\":\"0.1.0\"}"
-    let hello = "{\"protocolVersion\":\"$PROTOCOL\",\"capabilities\":{},$who}"
-    let _ = server.ask("initialize", hello, START_PATIENCE)?
+    let _ = server.ask("initialize", first_words(), START_PATIENCE)?
     let ready = std.bytes.Bytes.new()
     jsonrpc.encode_notification_no_params_into("notifications/initialized", mut ready)
     server.write(ready)?
 
     let out: Vec<OuterTool> = []
     let next = "{}"
-    // Long lists come in parts. A server that never ends its list is not asked forever.
-    for _ in 0..20 {
+    for _ in 0..MOST_PARTS {
         let answer = server.ask("tools/list", next, START_PATIENCE)?
-        let tools = answer.get_view("tools")
-        let .Some(list) = tools else { return out }
-        for i in 0..list.len() {
-            let .Some(tool) = (try list.at(i)).ok() else { continue }
-            if outer_tool(server.name, tool) is .Some(one) { out.push(one) }
-        }
-        let .Some(cursor) = answer.get_view("nextCursor") else { return out }
-        let .Some(words) = cursor.as_str() else { return out }
-        next = "{\"cursor\":${std.json.encode(words)}}"
+        next = add_tools(server.name, answer, mut out)
+        if next.is_empty() { break }
     }
     out
+}
+
+priv fn first_words() -> str {
+    let who = "\"clientInfo\":{\"name\":\"ichor\",\"version\":\"$VERSION\"}"
+    "{\"protocolVersion\":\"$PROTOCOL\",\"capabilities\":{},$who}"
+}
+
+/// Takes the tools out of one part of a list. Returns what to ask for next, or nothing at its end.
+priv fn add_tools(server: str, answer: std.json.Value, mut out: Vec<OuterTool>) -> str {
+    let .Some(list) = answer.get_view("tools") else { return "" }
+    for i in 0..list.len() {
+        let .Some(tool) = (try list.at(i)).ok() else { continue }
+        if outer_tool(server, tool) is .Some(one) { out.push(one) }
+    }
+    let .Some(cursor) = text_in(answer, "nextCursor") else { return "" }
+    "{\"cursor\":${std.json.encode(cursor)}}"
 }
 
 priv fn outer_tool(server: str, tool: std.json.Value) -> Option<OuterTool> {
@@ -231,13 +274,21 @@ priv fn use_server(mut server: OuterServer, tool: str, arguments: str) -> str
     needs { std.sys.Clock, Stop, Person }
     fails { ToolError }
 {
+    let answer = server.ask("tools/call", params_of_call(tool, arguments)?, CALL_PATIENCE)?
+    words_of_call(answer)?
+}
+
+priv fn params_of_call(tool: str, arguments: str) -> str fails { ToolError } {
     let given = if arguments.trim().is_empty() { "{}" } else { arguments.clone() }
     let value = std.json.Value.parse(given) catch {
         std.json.Bad { .. } => fail ToolError { why: "the arguments are no JSON" }
     }
     // Written anew, as a message is one line and the model may have made several.
-    let params = "{\"name\":${std.json.encode(tool)},\"arguments\":${value.encode()}}"
-    let answer = server.ask("tools/call", params, CALL_PATIENCE)?
+    "{\"name\":${std.json.encode(tool)},\"arguments\":${value.encode()}}"
+}
+
+/// What a tool says. One that did not do it is an error for the model.
+priv fn words_of_call(answer: std.json.Value) -> str fails { ToolError } {
     let words = words_in(answer)
     let is_error = answer.get_view("isError") is .Some(value) && value.as_bool() == .Some(true)
     if is_error { fail ToolError { why: words } }
@@ -272,11 +323,7 @@ pub fn OuterServer.ask(mut s: OuterServer, method: str, params: str, seconds: u6
 {
     s.calls += 1
     let id = jsonrpc.Id.int(s.calls.to_i64())
-    let request = std.bytes.Bytes.new()
-    jsonrpc.encode_request_raw_into(id, method, .Some(params.clone()), mut request) catch {
-        jsonrpc.Error { message, .. } => fail ToolError { why: "this cannot be asked: $message" }
-    }
-    s.write(request)?
+    s.write(request_for(id, method, params)?)?
     let last = std.sys.Clock.now() + seconds * 1_000_000_000
     loop () {
         while take_line(mut s.rest) is .Some(line) {
@@ -291,14 +338,7 @@ pub fn OuterServer.ask(mut s: OuterServer, method: str, params: str, seconds: u6
                     s.write(refusal)?
                 }
                 .Notification { .. } => {}
-                .Response { response } => if response.id == id {
-                    match response.outcome {
-                        .Error { error } => fail ToolError { why: error.message.clone() }
-                        .Result { raw } => return std.json.Value.parse(raw) catch {
-                            std.json.Bad { .. } => fail ToolError { why: "the server answered nothing" }
-                        }
-                    }
-                }
+                .Response { response } => if response.id == id { return outcome_of(response)? }
             }
         }
         if Stop.is_asked() { fail ToolError { why: "the person stopped it" } }
@@ -313,6 +353,23 @@ pub fn OuterServer.ask(mut s: OuterServer, method: str, params: str, seconds: u6
         }
         if count == 0 { fail ToolError { why: "the server has ended" } }
         continue()
+    }
+}
+
+priv fn request_for(id: jsonrpc.Id, method: str, params: str) -> std.bytes.Bytes fails { ToolError } {
+    let request = std.bytes.Bytes.new()
+    jsonrpc.encode_request_raw_into(id, method, .Some(params.clone()), mut request) catch {
+        jsonrpc.Error { message, .. } => fail ToolError { why: "this cannot be asked: $message" }
+    }
+    request
+}
+
+priv fn outcome_of(response: jsonrpc.Response) -> std.json.Value fails { ToolError } {
+    match response.outcome {
+        .Error { error } => fail ToolError { why: error.message.clone() }
+        .Result { raw } => std.json.Value.parse(raw) catch {
+            std.json.Bad { .. } => fail ToolError { why: "the server answered nothing" }
+        }
     }
 }
 

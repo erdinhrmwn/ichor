@@ -1,0 +1,86 @@
+/// Work beside the project: in a worktree of Git, with the files of the last commit and a branch of its own.
+namespace ichor
+
+priv const LONGEST_WORKTREE_NAME: u64 = 40
+priv const BRANCH_START: str = "ichor/"
+
+/// Where the work happens, and the branch that it is on.
+pub struct Worktree { pub folder: str, pub branch: str }
+
+/// Finds the worktree of this name, or makes it.
+priv fn worktree_for(folder: str, name: str) -> Worktree
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { ToolError }
+{
+    if !is_worktree_name(name) {
+        fail ToolError { why: "the name of a worktree has letters, digits, - and _, and at most 40 of them" }
+    }
+    let repo = repository_at(folder)?
+    // From a worktree on, one more belongs to the same project.
+    let main = folder_of(slashed(real(repo.common_dir))) ?? slashed(repo.root)
+    let place = "${real(home())}/.ichor/worktrees/${std.path.file_name_in(.Posix, main) ?? "project"}/$name"
+    let branch = "$BRANCH_START$name"
+    if is_there(place) {
+        let found = repository_at(place)?
+        if real(found.common_dir) != real(repo.common_dir) {
+            fail ToolError { why: "another project has a worktree of this name: take another name" }
+        }
+    } else {
+        add_worktree(repo, place, branch)?
+        // What was allowed in the project is allowed there too, as the same files are in it.
+        let known = project_of(folder)
+        known.folder = same_folder(repo, folder, place)
+        std.sys.write_text(project_file(known.folder), std.json.encode_pretty(known)) ?? ()
+    }
+    Worktree { folder: same_folder(repo, folder, place), branch }
+}
+
+priv fn is_worktree_name(name: str) -> bool {
+    if name.is_empty() || name.len() > LONGEST_WORKTREE_NAME || name.starts_with("-") { return false }
+    for i in 0..name.len() {
+        let byte = name.byte(i)
+        if !std.text.is_ascii_alnum(byte) && byte != '-' && byte != '_' { return false }
+    }
+    true
+}
+
+priv fn repository_at(folder: str) -> git.Repo needs { std.sys.Fs } fails { ToolError } {
+    try { git.open(folder)? } catch {
+        _ => fail ToolError { why: "a worktree needs a repository of Git, and this folder is in none" }
+    }
+}
+
+priv fn real(path: str) -> str needs { std.sys.Fs } { (try real_path(path)).ok() ?? path }
+
+/// The folder in the worktree that is the same as this one in the project.
+priv fn same_folder(repo: git.Repo, folder: str, place: str) -> str needs { std.sys.Fs } {
+    let top = slashed(real(repo.root))
+    if folder == top || !is_below(top, folder) { return place.clone() }
+    let inner = "$place${folder[top.len()..]}"
+    if is_there(inner) { inner } else { place.clone() }
+}
+
+/// Git itself makes it, as that also runs the hooks of the repository.
+priv fn add_worktree(repo: git.Repo, place: str, branch: str)
+    needs { std.sys.Fs, std.sys.Process }
+    fails { ToolError }
+{
+    let head = (try git.refs.resolve_head(repo)).ok() ?? .None
+    if head.is_none() { fail ToolError { why: "make a first commit: a worktree begins with the last one" } }
+    let known: Option<git.Oid> = try git.refs.resolve_ref(repo, "refs/heads/$branch")
+    let is_known = known.is_some()
+    let words: Vec<str> = ["worktree", "add", "--quiet"]
+    if !is_known {
+        words.push("-b")
+        words.push(branch.clone())
+    }
+    words.push(place.clone())
+    if is_known { words.push(branch.clone()) }
+    let command = std.sys.command("git")
+    for word in words { std.sys.arg(mut command, word) }
+    command.cwd = repo.root.clone()
+    try { let _ = std.sys.Process.run(command)? } catch {
+        std.sys.IoError { kind, .. } => fail ToolError { why: "git did not run: $kind" }
+        std.sys.Nonzero { output } => fail ToolError { why: start_of(visible(output.stderr.trim()), GLIMPSE) }
+    }
+}

@@ -1,0 +1,77 @@
+/// Commands of the person that run by themselves at certain moments, from `~/.config/ichor/hooks.json`. A
+/// project cannot bring any, as nobody is asked about them.
+namespace ichor
+
+@derive(std.Json)
+pub struct Hooks {
+    /// Before each command of the model. When one fails, the command is not run.
+    before_command: Vec<str> = []
+    /// After each change to a file, such as a formatter.
+    after_change: Vec<str> = []
+    /// When a task has been answered.
+    after_task: Vec<str> = []
+}
+
+priv const CHANGED_BY_HOOK: str = " A hook changed the file after that: read it again before the next edit."
+
+/// What the commands get to know, in their environment.
+priv const COMMAND_NAME: str = "ICHOR_COMMAND"
+priv const FILE_NAME: str = "ICHOR_FILE"
+
+priv fn hooks_file() -> str needs { std.sys.Env } { "${home()}/.config/ichor/hooks.json" }
+
+/// The hooks of the person. A file that cannot be read is told of, as they would rely on it.
+priv fn hooks_of() -> Hooks needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let text = std.sys.Fs.read_text(hooks_file()) ?? return Hooks {}
+    std.json.decode<Hooks>(text) catch {
+        bad => {
+            let _ = complain("${hooks_file()} cannot be read, so no hook runs: ${bad.format()}")
+            Hooks {}
+        }
+    }
+}
+
+/// Runs hooks one after the other. Returns what went wrong, or nothing.
+priv fn run_hooks(folder: str, hooks: Vec<str>, name: str, value: str, fence: Fence) -> str
+    needs { Person, Stop, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
+{
+    let trouble = ""
+    for command in hooks {
+        let line = if name.is_empty() { command.clone() } else { with_setting(name, value, command) }
+        let done = run_timed(folder, line, fence) catch {
+            ToolError { why } => {
+                Person.tell(.Failed { tool: .Run, why: "$command: $why" })
+                trouble.push("\n\nThe hook $command did not run: $why")
+                continue
+            }
+        }
+        let (output, end, is_passed) = (done.output.clone(), done.end.clone(), done.is_good())
+        if !is_passed { trouble.push("\n\nThe hook $command failed:\n$output\n($end)") }
+        Person.tell(.Checked { command: command.clone(), is_passed, output, end, tenths: done.tenths })
+    }
+    trouble.trim()
+}
+
+/// Lets the hooks look at a command of the model, before anybody is asked about it.
+pub fn Session.ask_hooks(s: Session, command: str)
+    needs { Person, Stop, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
+    fails { ToolError }
+{
+    let hooks = s.hooks.before_command.clone()
+    let trouble = run_hooks(s.folder, hooks, COMMAND_NAME, command, s.fence(false))
+    if !trouble.is_empty() { fail ToolError { why: "a hook of the person does not allow it. $trouble" } }
+}
+
+/// Runs the hooks after a change, and takes over what they have made of the file.
+pub fn Session.after_change(s: Session, mut change: Change) -> str
+    needs { Person, Stop, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
+{
+    if s.hooks.after_change.is_empty() { return "" }
+    let path = change.path[s.folder.len() + 1..].clone()
+    let trouble = run_hooks(s.folder, s.hooks.after_change, FILE_NAME, path, s.fence(false))
+    let now = (try text_of(change.path)).ok() ?? change.after.clone()
+    let is_other = now != change.after
+    change.after = now
+    let note = if is_other { CHANGED_BY_HOOK } else { "" }
+    if trouble.is_empty() { note.clone() } else { "$note\n\n$trouble" }
+}

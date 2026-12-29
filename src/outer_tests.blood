@@ -2,7 +2,7 @@ namespace ichor
 
 priv const SETTINGS: str = r#"{"mcpServers":{
     "docs":{"command":"npx","args":["-y","docs server"],"env":{"KEY":"${DOCS_KEY}"}},
-    "far":{"type":"http","url":"https://a.example"}
+    "empty":{"type":"http"}
 }}"#
 
 test "servers are found in the settings that other agents use too" {

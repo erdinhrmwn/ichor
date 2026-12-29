@@ -89,6 +89,9 @@ pub struct Session {
     pub effort: Effort
     /// The model that goes on when this one cannot, and the first one while that happens.
     pub spare: Option<Offer>
+    /// Folders whose own rules it knows.
+    priv ruled: Set<str>
+    pub hooks: Hooks
     priv first: Option<Offer>
 }
 
@@ -141,6 +144,8 @@ pub fn Session.new(folder: str, model: str, tools: [Tool]) -> Session {
         steps: []
         effort: .Usual
         spare: .None
+        ruled: Set.new()
+        hooks: Hooks {}
         first: .None
     }
 }
@@ -151,11 +156,13 @@ priv const SUM_UP: str = """
     what is left to do. Name files, commands and errors exactly. Do not use any tool now.
     """
 
-/// Works by the rules of the project from now on. They stand above all that is said.
-pub fn Session.follow(mut s: Session, rules: str) {
+/// Works by these rules from now on. They stand above all that is said.
+pub fn Session.follow(mut s: Session, title: str, rules: str) {
     let start = s.messages[0].words()
-    s.messages[0] = Message.new(.System, "$start\n\n$RULES_TITLE\n\n$rules")
+    s.messages[0] = Message.new(.System, "$start\n\n$title\n\n$rules")
 }
+
+priv const OWN_RULES_TITLE: str = "The rules of the person, for all their projects:"
 
 priv const RULES_TITLE: str = "The rules of this project, from its AGENTS.md:"
 
@@ -254,6 +261,7 @@ priv fn Session.sum_up(mut s: Session, messages: Vec<Message>, is_told: bool)
     s.counted = 0
     s.context = 0
     s.known = Set.new()
+    s.ruled = Set.new()
     // What was said is gone, so nobody can go back to it. The changes in files can still be taken back.
     for i in 0..s.past.len() { s.past[i].at = .None }
 }
@@ -368,6 +376,7 @@ pub fn Session.rewind(mut s: Session, number: u64, what: Rewind) -> Vec<Undone> 
     s.counted = 0
     s.context = 0
     s.known = Set.new()
+    s.ruled = Set.new()
     s.steps = []
     undone
 }
@@ -596,7 +605,7 @@ pub fn Session.look_at(mut s: Session, whole: str, name: str)
 }
 
 /// What is around the commands of this session.
-priv fn Session.fence(s: Session, internet: bool) -> Fence {
+pub fn Session.fence(s: Session, internet: bool) -> Fence {
     if !s.is_fenced { return .Open }
     if internet { .Online } else { .Sandbox }
 }
@@ -705,8 +714,9 @@ priv fn Session.use_tool(mut s: Session, tool: Tool, arguments: str) -> str
             }
             Person.tell(.Uses { tool, about: given.path.clone() })
             let text = read_file(s.folder, given)?
-            s.known.insert(place(s.folder, given.path)?)
-            text
+            let whole = place(s.folder, given.path)?
+            s.known.insert(whole.clone())
+            "$text${s.new_rules(whole)}"
         }
         .ListFiles => {
             let given = given_in<ListArguments>(arguments)?
@@ -721,7 +731,7 @@ priv fn Session.use_tool(mut s: Session, tool: Tool, arguments: str) -> str
         .EditFile => {
             let (change, is_exact) = plan_edit(s.folder, given_in<EditArguments>(arguments)?)?
             let done = s.change(change)?
-            if is_exact { done } else { "$done. $NOT_EXACT" }
+            if is_exact { done } else { "$done $NOT_EXACT" }
         }
         .WriteFile => s.change(plan_write(s.folder, given_in<WriteArguments>(arguments)?)?)?
         .Run => s.start(given_in<RunArguments>(arguments)?)?
@@ -759,7 +769,7 @@ priv fn Session.use_tool(mut s: Session, tool: Tool, arguments: str) -> str
 }
 
 priv fn Session.change(mut s: Session, change: Change) -> str
-    needs { Person, std.sys.Fs }
+    needs { Person, Stop, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
     fails { ToolError }
 {
     if change.before.is_some() && !s.known.contains(change.path) {
@@ -774,11 +784,13 @@ priv fn Session.change(mut s: Session, change: Change) -> str
         }
     }
     make_change(change)?
-    s.note(change)
+    let made = change.clone()
+    let note = s.after_change(mut made)
+    s.note(made)
     s.has_changed = true
     s.passed = Set.new()
     s.known.insert(change.path.clone())
-    "done"
+    "done.$note${s.new_rules(change.path)}"
 }
 
 priv fn Session.start(mut s: Session, given: RunArguments) -> str
@@ -787,6 +799,7 @@ priv fn Session.start(mut s: Session, given: RunArguments) -> str
 {
     if given.command.trim().is_empty() { fail ToolError { why: "the command is empty" } }
     let fence = s.fence(given.internet)
+    s.ask_hooks(given.command)?
     // A yes to a command is none to the same command with less around it.
     let what = "$fence ${given.command}"
     let is_allowed = s.project.allows(given.command, fence)
