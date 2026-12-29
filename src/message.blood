@@ -85,7 +85,24 @@ pub struct Request {
     pub is_told: bool = true
     /// Whether commands run in the sandbox, which the model has to know.
     pub is_fenced: bool = false
+    pub effort: Effort = .Usual
 }
+
+/// How much the model thinks before it answers, for servers that know about that.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Effort { Usual, Low, Medium, High }
+
+/// As the server is told. Without a wish it is told nothing.
+pub fn Effort.wish(e: Effort) -> Option<str> {
+    match e {
+        .Usual => .None
+        .Low => .Some("low")
+        .Medium => .Some("medium")
+        .High => .Some("high")
+    }
+}
+
+pub fn Effort.words(e: Effort) -> str { e.wish() ?? "as the server does it by itself" }
 
 /// A message of plain words.
 pub fn Message.new(role: Role, text: str) -> Message { Message { role, content: .Some(text.clone()) } }

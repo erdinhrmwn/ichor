@@ -82,6 +82,8 @@ ICHOR_FROM="file://$PWD/dist" ./install.sh
 | `clipboard.blood` | images that were copied |
 | `conversation.blood`, `command.blood` | one task after the other, and the commands between them |
 | `record.blood` | conversations that are kept |
+| `history.blood` | going back, copies, and writing a conversation down |
+| `changes.blood`, `review.blood` | what differs from the last commit, and an agent that looks at it |
 | `kept.blood` | files that several Ichors write to |
 | `mode.blood` | how much is done without asking |
 | `helper.blood` | agents that look something up for another one |

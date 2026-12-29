@@ -111,6 +111,10 @@ pub enum Event {
     SumsUp
     /// The connection was lost, and the answer begins again from the start after some seconds.
     AsksAgain { why: str, seconds: u64 }
+    /// Another model goes on, as the first one could not.
+    Switches { model: str, why: str }
+    /// The server takes no wish for how much is thought.
+    TakesNoEffort
     /// It uses a tool.
     Uses { tool: Tool, about: str }
     /// A command has ended, after so many tenths of a second.

@@ -517,3 +517,39 @@ test "a command in the background is started, looked at and stopped" {
         assert answers[1] == "(nothing new)\n(stopped)"
     }
 }
+
+/// One model is busy, and another one takes no wish for how much it thinks.
+priv layer Model.Choosy: Model {
+    fn complete(request: Request) -> Reply fails { ModelError } {
+        if request.model == "busy" { fail .Refused { status: 429, why: "too many requests" } }
+        if request.effort != .Usual { fail .Refused { status: 400, why: "unknown field reasoning_effort" } }
+        Reply { message: says("Here."), usage: Usage {} }
+    }
+    fn offers() -> Vec<Offer> { [] }
+}
+
+test "another model goes on when the first cannot, and only for this task" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Jobs.Script,
+        Model.Choosy,
+        Person.Willing,
+    } {
+        let s = session()
+        s.use_model(Offer { name: "busy" })
+        let alone: Option<Ending> = try s.work("Go")
+        assert alone.is_none()
+        s.spare = .Some(Offer { name: "other" })
+        s.effort = .High
+        assert s.work("Go")? == .Answered("Here.")
+        assert s.model_name() == "other" && s.chosen().name == "busy" && s.effort == .Usual
+        s.begin("Next")
+        assert s.model_name() == "busy"
+    }
+}

@@ -3,11 +3,6 @@ namespace ichor
 
 /// Rules of a project that are longer than this are cut off.
 priv const MOST_RULES: u64 = 32_000
-/// Git is told not to start other programs, which a repository could name.
-priv const GIT: str = "git -c core.fsmonitor=false --no-pager"
-priv const DIFF: str = "$GIT diff --no-ext-diff --no-textconv --no-color HEAD"
-priv const NEW_FILES: str = "$GIT ls-files --others --exclude-standard"
-
 /// The status of a program that ends by Ctrl-C.
 priv const STOPPED: u8 = 130
 
@@ -24,6 +19,8 @@ pub struct Desk {
     pub began: str
     /// Tools of the servers, once these were started.
     pub outer: Option<Vec<OuterTool>> = .None
+    /// What the person finds in the input next.
+    pub draft: str = ""
 }
 
 /// A session that knows the rules of the project, if it has any.
@@ -32,6 +29,7 @@ priv fn begin(folder: str, model: Offer, is_fenced: bool) -> Session needs { std
     session.use_model(model)
     session.is_fenced = is_fenced
     session.project = project_of(folder)
+    session.effort = settings().effort
     if rules_of(folder) is .Some(rules) { session.follow(rules) }
     session.learn_checks(checks_of(folder))
     session.learn_skills(skills_of(folder))
@@ -89,6 +87,7 @@ priv fn talk(mut session: Session, task: str, mut desk: Desk) -> u8
             draft = std.text.join(waiting, "\n")
             waiting = []
         }
+        if !desk.draft.is_empty() { draft = std.mem.take(mut desk.draft) }
         // An answer ends with an empty line of its own.
         if !is_answered { say("\n") }
         is_answered = false
@@ -311,7 +310,8 @@ priv fn do_command(command: Command, mut session: Session, mut desk: Desk)
         .Help => say(help_text(theme))
         .New => {
             let mode = session.mode
-            session = begin(desk.folder, session.offer(), desk.is_fenced)
+            session = begin(desk.folder, session.chosen(), desk.is_fenced)
+            session.spare = spare_model(desk.server)
             session.mode = mode
             desk.began = name_for_now()
             say("\n${noted(theme, "new", "nothing was said yet")}")
@@ -322,9 +322,13 @@ priv fn do_command(command: Command, mut session: Session, mut desk: Desk)
             session.use_model(model)
             say("\n${noted(theme, "model", model.name)}")
         }
+        .Spare => session.spare = choose_spare(desk.server, theme)
+        .Think => session.effort = choose_effort(theme, session.effort)
         .Status => {
             say("\n${facts(theme, desk, session)}")
             say(noted(theme, "mode", session.mode.words()))
+            say(noted(theme, "think", session.effort.words()))
+            if session.spare is .Some(spare) { say(noted(theme, "spare", spare.name)) }
             say(noted(theme, "context", fullness(session)))
             say(noted(theme, "tokens", about_tokens(session.used)))
             let (counted, most) = (session.used.counted(), session.limits.tokens)
@@ -347,6 +351,10 @@ priv fn do_command(command: Command, mut session: Session, mut desk: Desk)
         .Permissions => change_permissions(theme, mut session.project)
         .Undo => undo(mut session, desk)
         .Diff => show_difference(desk)
+        .Rewind => desk.draft = rewind(mut session, mut desk)
+        .Fork => fork(session, mut desk)
+        .Review => review(mut session, desk)
+        .Export => export(session, desk)
         .Init => {
             let _ = do_task(mut session, INIT, "", mut desk)
         }
@@ -402,6 +410,14 @@ priv fn facts(theme: Theme, desk: Desk, session: Session) -> str {
     "$server$model$folder$sandbox$rules"
 }
 
+/// What a conversation was about in the end, as several can begin in the same way.
+priv fn last_task(record: Record) -> str {
+    if record.turns.len() < 2 { return "" }
+    "  ${start_of(record.turns[record.turns.len() - 1].said.replace("\n", " "), LAST_TASK)}"
+}
+
+priv const LAST_TASK: u64 = 40
+
 /// Lets the person choose an earlier conversation, and goes on with it.
 priv fn resume(mut session: Session, mut desk: Desk)
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty, std.sys.Clock }
@@ -413,13 +429,14 @@ priv fn resume(mut session: Session, mut desk: Desk)
     }
     let now = name_for_now()
     let titles = [ one.record.title.clone() for one in kept ]
-    let times = [ ago(one.began, now) for one in kept ]
+    let times = [ "${ago(one.began, now)}${last_task(one.record)}" for one in kept ]
     let hint = "arrows and Enter, or type a part of it"
     let .Some(number) = choose(desk.theme, "resume", hint, Menu.with_abouts(titles, times)) else { return }
 
     let chosen = kept[number].clone()
     let mode = session.mode
-    session = begin(desk.folder, session.offer(), desk.is_fenced)
+    session = begin(desk.folder, session.chosen(), desk.is_fenced)
+    session.spare = spare_model(desk.server)
     session.mode = mode
     session.resume(chosen.record)
     desk.began = chosen.began.clone()
@@ -453,61 +470,6 @@ priv fn undo(mut session: Session, desk: Desk) needs { std.sys.Fs, std.sys.Env, 
         return
     }
     say("\n")
-    for one in undone {
-        let line = if one.problem is .Some(why) {
-            noted_loud(desk.theme, "left", "${one.path}: $why")
-        } else {
-            noted(desk.theme, "undone", one.path)
-        }
-        say(line)
-    }
+    tell_undone(desk.theme, undone)
     keep(desk.began, session.record()) ?? ()
-}
-
-/// Runs a command of Ichor itself, which nobody was asked about: in the sandbox, where there is one.
-priv fn run_for_us(folder: str, line: str) -> (str, str)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
-    fails { ToolError }
-{
-    let done = try run_fenced(folder, line, .Sandbox)
-    if done is .Ok(good) { good.clone() } else { run_fenced(folder, line, .Open)? }
-}
-
-priv fn show_difference(desk: Desk)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, Stop, Person }
-{
-    let (changes, end) = run_for_us(desk.folder, DIFF) catch {
-        ToolError { why } => {
-            let _ = complain(why)
-            return
-        }
-    }
-    if end != "exit status 0" {
-        let _ = complain("Git cannot tell: ${start_of(changes, GLIMPSE)}")
-        return
-    }
-    let (files, _) = run_for_us(desk.folder, NEW_FILES) catch { ToolError { .. } => ("", "") }
-    say("\n${coloured(desk.theme, changes)}")
-    for file in files.lines() {
-        if !file.is_empty() { say(noted(desk.theme, "new", file)) }
-    }
-    if changes.is_empty() && files.is_empty() { say(noted(desk.theme, "diff", "nothing is different")) }
-}
-
-/// A difference as Git writes it, in the colours of ours.
-priv fn coloured(theme: Theme, changes: str) -> str {
-    let out = ""
-    for line in changes.lines() {
-        if line.starts_with("diff ") {
-            out.push(theme.strong)
-        } else if line.starts_with("+") {
-            out.push(theme.added)
-        } else if line.starts_with("-") {
-            out.push(theme.removed)
-        } else {
-            out.push(theme.quiet)
-        }
-        out.push("${visible(line)}${theme.plain}\n")
-    }
-    out
 }

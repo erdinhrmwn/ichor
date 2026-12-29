@@ -137,6 +137,8 @@ priv struct Wire {
     stream: bool
     @std.Json(omit_empty)
     stream_options: Option<WireOptions>
+    @std.Json(omit_empty)
+    reasoning_effort: Option<str>
 }
 
 /// A message whose content is a text, or a list when there are images with it.
@@ -226,7 +228,8 @@ priv fn body_of(request: Request, is_counted: bool) -> str {
     }
     let stream_options: Option<WireOptions> = .None
     if is_counted { stream_options = .Some(WireOptions { include_usage: true }) }
-    std.json.encode(Wire { model: request.model.clone(), messages, tools, stream: true, stream_options })
+    let (model, reasoning_effort) = (request.model.clone(), request.effort.wish())
+    std.json.encode(Wire { model, messages, tools, stream: true, stream_options, reasoning_effort })
 }
 
 /// What curl is told. It comes through a pipe, as everybody on this computer can read the arguments of a
@@ -302,6 +305,18 @@ priv fn is_not_understood(answer: std.Result<str, ModelError>) -> bool {
         }
         .Ok(_) => false
     }
+}
+
+/// Whether a server does not take a wish for how much is thought.
+priv fn is_about_effort(problem: ModelError) -> bool {
+    let .Refused { status, why } = problem else { return false }
+    let words = std.text.lower(why)
+    (status == 400 || status == 422) && (words.contains("reasoning") || words.contains("effort"))
+}
+
+/// Whether another model may still answer: this one is busy, out of reach, or nothing is left to pay for it.
+priv fn is_worth_another(problem: ModelError) -> bool {
+    is_busy(problem) || problem is .Lost(_) || problem is .Refused { status: 402, .. }
 }
 
 /// Whether it may go well a little later.

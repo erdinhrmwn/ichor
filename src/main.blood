@@ -2,7 +2,7 @@
 namespace ichor
 
 /// The same as in `package.blood`: `tools/release.sh` makes sure of that.
-priv const VERSION: str = "0.7.1"
+priv const VERSION: str = "0.8.0"
 
 priv const HELP: str = """
     Ichor, a coding agent for the terminal.
@@ -144,6 +144,7 @@ priv fn work_at(mut desk: Desk, task: str, wanted: str) -> u8
     if wanted.is_empty() { found = model_to_use(desk.server, desk.theme) }
     let .Some(model) = found else { return 1 }
     let session = begin(desk.folder, model, desk.is_fenced)
+    session.spare = spare_model(desk.server)
     say(greeting(desk, session))
     talk(mut session, task, mut desk)
 }

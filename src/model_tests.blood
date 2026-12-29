@@ -34,6 +34,9 @@ test "a request says which tools there are" {
     let body = std.json.Value.parse(body_of(request, true))?
     assert body.get("stream_options")?.get("include_usage")?.as_bool() == .Some(true)
     assert !body_of(request, false).contains("stream_options")
+    assert !body_of(request, true).contains("reasoning_effort")
+    request.effort = .High
+    assert body_of(request, true).contains("\"reasoning_effort\":\"high\"")
     assert body.get("model")?.as_str() == .Some("m")
     let function = body.get("tools")?.at(0)?.get("function")?
     assert function.get("name")?.as_str() == .Some("run")

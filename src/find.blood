@@ -57,15 +57,7 @@ priv fn files_below(project: str, folder: str) -> Vec<str>
 {
     let start = place(project, folder)?
     let has_git = is_there("$project/.git")
-    let found = files_in(project, walk.Options {
-        roots: [std.path.OsPath.from_str(start)]
-        hidden: true
-        gitignore: .Always
-        // What is ignored by other tools for searching belongs to the project all the same.
-        ignore: walk.IgnoreOptions { no_ignore_dot: true }
-        global_ignore: walk.resolve_global_ignore_env()
-        excludes: if has_git { [] } else { [ walk.Glob.parse(name) for name in NOT_SOURCE ] }
-    })
+    let found = files_not_ignored(project, start)
     // Git also keeps files that .gitignore names, when somebody has added them.
     if has_git {
         for path in git.index.tracked_under(start, git.index.Options.default()) ?? [] {
@@ -75,6 +67,20 @@ priv fn files_below(project: str, folder: str) -> Vec<str>
     let files = found.items_view().to_vec()
     files.sort()
     [ file.clone() for file in files if !is_secret(file) ]
+}
+
+/// The files below `start` that no .gitignore names, also not the one of the person for all projects.
+priv fn files_not_ignored(project: str, start: str) -> Set<str> needs { std.sys.Fs, std.sys.Env } {
+    let has_git = is_there("$project/.git")
+    files_in(project, walk.Options {
+        roots: [std.path.OsPath.from_str(start)]
+        hidden: true
+        gitignore: .Always
+        // What is ignored by other tools for searching belongs to the project all the same.
+        ignore: walk.IgnoreOptions { no_ignore_dot: true }
+        global_ignore: walk.resolve_global_ignore_env()
+        excludes: if has_git { [] } else { [ walk.Glob.parse(name) for name in NOT_SOURCE ] }
+    })
 }
 
 /// The files that a walk finds, as paths from this folder on.

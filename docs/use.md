@@ -95,6 +95,25 @@ Some questions take reading a lot of files. For those the model can send out up 
 
 These agents cannot change files, run commands or send out agents of their own. You see by its title what each one looks for. The tokens they use count towards your session.
 
+## Go back, or another way
+
+`/rewind` lists your tasks, and takes you back to just before one of them: with the conversation and the files, or with one of the two. The words of that task are in the input again, so you can ask in another way. The conversation that you left stays in `/resume`.
+
+`/fork` goes on in a copy. Use it to try something without losing where you are.
+
+`/undo` takes back only the file changes of the last task, and leaves the conversation as it is.
+
+All three cover the files that Ichor edited itself. They cannot take back what a command did, and they leave a file alone if somebody has changed it since.
+
+## Get a second look
+
+`/review` lets another agent look for mistakes in what differs from your last commit. It has not seen your conversation, so it takes nothing for granted. It reads and searches, and changes nothing. Its answer becomes part of your conversation: write `fix that` to go on.
+
+## Choose how it thinks
+
+- `/think` asks the model to think less or more before it answers. More takes longer, and more tokens. When your server does not know this wish, Ichor says so and goes on without it.
+- `/spare` names a model that goes on when the chosen one is busy, out of reach, or not paid for. It helps until the end of the task, and then the chosen one is back.
+
 ## Commands
 
 Type `/` to choose one.
@@ -106,17 +125,21 @@ Type `/` to choose one.
 | `/resume` | Continues an earlier conversation in this folder |
 | `/compact` | Summarizes the conversation, so that it takes fewer tokens |
 | `/model` | Switches to another model |
+| `/spare` | Names a model that goes on when the chosen one cannot |
+| `/think` | Asks the model to think less or more |
 | `/permissions` | Lists what runs without asking in this project |
 | `/mcp` | Lists tool servers and their tools |
 | `/settings` | Shows or hides the model's thinking, looks for new versions or not, calls you or not, and turns on the [sandbox](safety.md#the-sandbox) |
 | `/running` | Lists commands that run in the background, and stops them |
 | `/status` | Shows the server, model, mode, context and tokens |
 | `/undo` | Takes back the file changes of the last task |
+| `/rewind` | Goes back to before one of your tasks |
+| `/fork` | Goes on in a copy of the conversation |
 | `/diff` | Shows what differs from the last commit |
+| `/review` | Lets another agent look for mistakes in that |
+| `/export` | Writes the conversation into a file, without what the tools gave back |
 | `/init` | Writes `AGENTS.md`, which tells agents about your project |
 | `/exit` | Leaves |
-
-`/undo` only covers files that Ichor edited itself. It cannot take back what a command did, and it leaves a file alone if you have changed it since.
 
 ## Keys
 

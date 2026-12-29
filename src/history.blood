@@ -1,0 +1,152 @@
+/// Going back, going another way, and taking a conversation along.
+namespace ichor
+
+/// Lets the person go back to just before one of their tasks. Returns the words of that task, so that they
+/// can write it in another way.
+priv fn rewind(mut session: Session, mut desk: Desk) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty, std.sys.Clock }
+{
+    let turns = session.past_turns()
+    // The latest first. Tasks that were kept by older versions have no words.
+    let numbers: Vec<u64> = []
+    for i in 0..turns.len() {
+        let number = turns.len() - 1 - i
+        if !turns[number].said.is_empty() { numbers.push(number) }
+    }
+    if numbers.is_empty() {
+        let _ = complain("there is no task yet to go back to")
+        return ""
+    }
+    let names = [ turns[number].said.replace("\n", " ") for number in numbers ]
+    let abouts = [ about_turn(turns, number) for number in numbers ]
+    let hint = "to just before this task: arrows and Enter, or type a part of it"
+    let menu = Menu.with_abouts(names, abouts)
+    let .Some(place) = choose(desk.theme, "rewind", hint, move menu) else { return "" }
+
+    let number = numbers[place]
+    let said = turns[number].said.clone()
+    let .Some(what) = ask_what_to_rewind(desk.theme, turns, number) else { return "" }
+    if what != .Files {
+        // What is left behind stays in /resume.
+        keep(desk.began, session.record()) ?? ()
+        desk.began = name_for_now()
+    }
+    let undone = session.rewind(number, what)
+    keep(desk.began, session.record()) ?? ()
+    say("\n")
+    tell_undone(desk.theme, undone)
+    if what == .Files { return "" }
+    let room = std.num.max(screen_width(), 4 * MARGIN) - 3 * MARGIN
+    say(noted(desk.theme, "rewind", "to before: ${fitting(said.replace("\n", " "), room)}"))
+    said
+}
+
+/// How many files a task and all after it have changed.
+priv fn about_turn(turns: Vec<Turn>, number: u64) -> str {
+    let paths: Set<str> = Set.new()
+    for turn in turns[number..] {
+        for change in turn.changes { paths.insert(change.path.clone()) }
+    }
+    let count = paths.len()
+    if count == 0 { return "no files changed since" }
+    if count == 1 { "1 file changed since" } else { "$count files changed since" }
+}
+
+/// What to go back with, as far as there is a choice.
+priv fn ask_what_to_rewind(theme: Theme, turns: Vec<Turn>, number: u64) -> Option<Rewind>
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty }
+{
+    let has_changes = turns[number..].any({ turn => !turn.changes.is_empty() })
+    let has_words = turns[number].at.is_some()
+    if !has_changes { return if has_words { .Some(.Words) } else { .None } }
+    let names: Vec<str> = ["files only"]
+    let ways: Vec<Rewind> = [.Files]
+    if has_words {
+        names = ["the conversation and the files", "the conversation only", "the files only"]
+        ways = [.Both, .Words, .Files]
+    }
+    let hint = "what commands have changed stays as it is"
+    let .Some(way) = choose(theme, "go back", hint, Menu.with_letters(names, [])) else { return .None }
+    .Some(ways[way])
+}
+
+/// What became of files whose changes were taken back.
+priv fn tell_undone(theme: Theme, undone: Vec<Undone>) needs { std.sys.Stdio } {
+    for one in undone {
+        let line = if one.problem is .Some(why) {
+            noted_loud(theme, "left", "${one.path}: $why")
+        } else {
+            noted(theme, "undone", one.path)
+        }
+        say(line)
+    }
+}
+
+/// Goes on in a copy of the conversation. The one until now stays as it is.
+priv fn fork(session: Session, mut desk: Desk)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock }
+{
+    if session.length() == 0 {
+        let _ = complain("nothing was said yet")
+        return
+    }
+    keep(desk.began, session.record()) ?? ()
+    desk.began = name_for_now()
+    keep(desk.began, session.record()) ?? ()
+    say("\n${noted(desk.theme, "fork", "this is a copy now, and /resume has the one until here")}")
+}
+
+/// Writes the conversation into a file of the project.
+priv fn export(session: Session, desk: Desk) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
+    if session.length() == 0 {
+        let _ = complain("nothing was said yet")
+        return
+    }
+    say("\n")
+    let hint = "a file in this project"
+    let name = ask_line(desk.theme, "file", hint, "conversation.md", false) ?? ""
+    if name.is_empty() { return }
+    try {
+        let path = place_to_change(desk.folder, name)?
+        if is_there(path) { fail ToolError { why: "$name is there already" } }
+        make_change(Change { path, before: .None, after: as_markdown(session.record()) })?
+        say(noted(desk.theme, "export", name))
+    } catch {
+        ToolError { why } => {
+            let _ = complain(why)
+        }
+    }
+}
+
+/// A conversation as a text to read. What tools gave back is left out, as it is long and may hold anything.
+priv fn as_markdown(record: Record) -> str {
+    let out = "# ${start_of(record.title.replace("\n", " "), LONGEST_HEADING)}\n"
+    for message in record.messages {
+        let words = message.words().trim()
+        match message.role {
+            .User => out.push("\n## You\n\n$words\n")
+            .Assistant => {
+                if !words.is_empty() { out.push("\n## Ichor\n\n${without_next(words)}\n") }
+                if !message.calls().is_empty() { out.push("\n") }
+                for call in message.calls() { out.push("- ${about_call(call)}\n") }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+priv const LONGEST_HEADING: u64 = 100
+
+/// What a tool was used for, in one line.
+priv fn about_call(call: ToolCall) -> str {
+    let given = (try std.json.Value.parse(call.function.arguments)).ok()
+    let what = ""
+    if given is .Some(value) {
+        for key in ["path", "command", "pattern", "url", "title", "name", "question", "folder"] {
+            if what.is_empty() { what = text_in(value, key) ?? "" }
+        }
+    }
+    let line = what.replace("\n", " ").replace("`", "'")
+    if line.is_empty() { "`${call.function.name}`" } else { "`${call.function.name}`: `$line`" }
+}

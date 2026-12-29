@@ -63,8 +63,8 @@ pub struct Session {
     priv counted: u64
     priv room: u64
     priv was_too_long: bool
-    /// What was changed in files, by task.
-    priv tasks: Vec<Vec<Change>>
+    /// The tasks so far, with what was changed in files for each.
+    priv past: Vec<Turn>
     pub skills: Vec<Skill>
     /// Tools of the servers that run.
     pub outer: Vec<OuterTool>
@@ -85,6 +85,11 @@ pub struct Session {
     priv may_visit: Set<str>
     /// The steps of the task that the person was shown.
     priv steps: Vec<Step>
+    /// How much the model is asked to think.
+    pub effort: Effort
+    /// The model that goes on when this one cannot, and the first one while that happens.
+    pub spare: Option<Offer>
+    priv first: Option<Offer>
 }
 
 /// How a task ended.
@@ -122,7 +127,7 @@ pub fn Session.new(folder: str, model: str, tools: [Tool]) -> Session {
         counted: 0
         room: 0
         was_too_long: false
-        tasks: []
+        past: []
         skills: []
         outer: []
         project: Project { folder: folder.clone() }
@@ -134,6 +139,9 @@ pub fn Session.new(folder: str, model: str, tools: [Tool]) -> Session {
         page: .None
         may_visit: Set.new()
         steps: []
+        effort: .Usual
+        spare: .None
+        first: .None
     }
 }
 
@@ -160,6 +168,9 @@ pub fn Session.home_folder(s: Session) -> str { s.folder.clone() }
 
 /// The model that it works with.
 pub fn Session.offer(s: Session) -> Offer { Offer { name: s.model.clone(), room: s.room } }
+
+/// The model that the person has chosen, also while another one goes on for it.
+pub fn Session.chosen(s: Session) -> Offer { s.first.clone() ?? s.offer() }
 
 /// How many messages there are, without the instructions.
 pub fn Session.length(s: Session) -> u64 { s.messages.len() - 1 }
@@ -189,24 +200,25 @@ pub fn Session.last_words(s: Session) -> str {
 /// What is kept of it. What the person allowed is not.
 pub fn Session.record(s: Session) -> Record {
     let messages = s.messages.slice(1, s.messages.len())
-    let (folder, title, tasks) = (s.folder.clone(), s.title.clone(), s.tasks.clone())
+    let (folder, title, turns) = (s.folder.clone(), s.title.clone(), s.past.clone())
     // Only the names of images are kept: they are large, and can be read again.
     for i in 0..messages.len() {
         for k in 0..messages[i].images.len() { messages[i].images[k].data = "" }
     }
-    Record { folder, title, messages, used: s.used, tasks }
+    Record { folder, title, messages, used: s.used, turns }
 }
 
 priv const LONGEST_TITLE: u64 = 200
-/// So many tasks can be taken back.
-priv const MOST_TASKS: u64 = 20
+/// To so many tasks the person can go back.
+priv const MOST_TURNS: u64 = 50
 
 /// Goes on where a record ends. Files have to be read again before they are changed.
 pub fn Session.resume(mut s: Session, record: Record) {
     for message in record.messages { s.messages.push(message.clone()) }
     s.used = record.used
     s.title = record.title.clone()
-    s.tasks = record.tasks.clone()
+    s.past = record.turns.clone()
+    if s.past.is_empty() { s.past = [ Turn { changes: changes.clone() } for changes in record.tasks ] }
 }
 
 /// Puts a summary in the place of all that was said. Nothing happens when there is not enough of that.
@@ -242,6 +254,8 @@ priv fn Session.sum_up(mut s: Session, messages: Vec<Message>, is_told: bool)
     s.counted = 0
     s.context = 0
     s.known = Set.new()
+    // What was said is gone, so nobody can go back to it. The changes in files can still be taken back.
+    for i in 0..s.past.len() { s.past[i].at = .None }
 }
 
 /// The same conversation with only the beginning of what is long.
@@ -296,11 +310,20 @@ pub struct Undone { pub path: str, pub problem: Option<str> }
 
 /// Takes back what the tools changed in files for the last task that changed any. What commands did stays.
 pub fn Session.undo(mut s: Session) -> Vec<Undone> needs { std.sys.Fs } {
+    let number = s.past.len()
+    while number > 0 && s.past[number - 1].changes.is_empty() { number -= 1 }
+    if number == 0 { return [] }
+    let out = s.take_changes_back(number - 1)
+    s.tell_of(out)
+    out
+}
+
+/// Takes back the changes of this task and of all after it, the latest first.
+priv fn Session.take_changes_back(mut s: Session, number: u64) -> Vec<Undone> needs { std.sys.Fs } {
     let out: Vec<Undone> = []
-    while out.is_empty() && !s.tasks.is_empty() {
-        let changes = s.tasks[s.tasks.len() - 1].clone()
-        s.tasks = s.tasks.slice(0, s.tasks.len() - 1)
-        for change in changes {
+    for i in 0..s.past.len() - number {
+        let turn = s.past.len() - 1 - i
+        for change in std.mem.take(mut s.past[turn].changes) {
             let taken = try take_back(s.folder, change)
             let problem: Option<str> = .None
             if taken is .Err(ToolError { why }) { problem = .Some(why.clone()) }
@@ -308,22 +331,58 @@ pub fn Session.undo(mut s: Session) -> Vec<Undone> needs { std.sys.Fs } {
             s.known.remove(change.path)
         }
     }
-    let paths = [ one.path.clone() for one in out if one.problem.is_none() ]
-    if !paths.is_empty() { s.hear("(I took your last changes back in: ${std.text.join(paths, ", ")})") }
     out
+}
+
+/// Lets the model know which files are as they were.
+priv fn Session.tell_of(mut s: Session, undone: Vec<Undone>) {
+    let paths: Vec<str> = []
+    for one in undone {
+        if one.problem.is_none() && !paths.contains(one.path) { paths.push(one.path.clone()) }
+    }
+    if !paths.is_empty() { s.hear("(I took your changes back in: ${std.text.join(paths, ", ")})") }
+}
+
+/// The tasks that the person can go back to.
+pub fn Session.past_turns(s: Session) -> Vec<Turn> { s.past.clone() }
+
+/// What the person goes back with: the files, the conversation, or both.
+@derive(Copy, Eq, Show)
+pub enum Rewind { Both, Files, Words }
+
+/// Goes back to just before a task. Files that somebody has changed since are left alone, and told of.
+pub fn Session.rewind(mut s: Session, number: u64, what: Rewind) -> Vec<Undone> needs { std.sys.Fs } {
+    let turn = s.past[number].clone()
+    let undone = if what == .Words { [] } else { s.take_changes_back(number) }
+    let .Some(at) = turn.at else { return undone }
+    if what == .Files {
+        s.tell_of(undone)
+        return undone
+    }
+    s.messages = s.messages.slice(0, at)
+    if !turn.before.is_empty() { s.messages.push(Message.new(.User, turn.before)) }
+    let later = s.past.slice(number, s.past.len())
+    let has_changes = what == .Words && later.any({ one => !one.changes.is_empty() })
+    s.past = s.past.slice(0, number)
+    if has_changes { s.hear("(Files may have changed since. Read them again before you rely on them.)") }
+    s.counted = 0
+    s.context = 0
+    s.known = Set.new()
+    s.steps = []
+    undone
 }
 
 /// Remembers a change, so that it can be taken back. Several to one file become one.
 priv fn Session.note(mut s: Session, change: Change) {
-    if s.tasks.is_empty() { s.tasks.push([]) }
-    let last = s.tasks.len() - 1
-    for i in 0..s.tasks[last].len() {
-        if s.tasks[last][i].path == change.path {
-            s.tasks[last][i].after = change.after.clone()
+    if s.past.is_empty() { s.past.push(Turn {}) }
+    let last = s.past.len() - 1
+    for i in 0..s.past[last].changes.len() {
+        if s.past[last].changes[i].path == change.path {
+            s.past[last].changes[i].after = change.after.clone()
             return
         }
     }
-    s.tasks[last].push(change.clone())
+    s.past[last].changes.push(change.clone())
 }
 
 /// Goes on with another model. It gets to know all that was said.
@@ -345,11 +404,16 @@ pub fn Session.begin(mut s: Session, task: str) {
     s.rounds = 0
     s.is_stopped = false
     s.was_too_long = false
+    if std.mem.take(mut s.first) is .Some(model) { s.use_model(model) }
+    let last = s.messages.len() - 1
+    let is_joined = s.messages[last].role == .User
+    let before = if is_joined { s.messages[last].words() } else { "" }
+    let at: Option<u64> = .Some(if is_joined { last } else { last + 1 })
+    s.past.push(Turn { said: task.clone(), at, before, changes: [] })
+    if s.past.len() > MOST_TURNS { s.past = s.past.slice(1, s.past.len()) }
     s.hear(task)
     if s.mode == .Plan { s.hear(ONLY_PLAN) } else if s.was_planning { s.hear(PLAN_IS_OVER) }
     s.was_planning = s.mode == .Plan
-    if s.tasks.is_empty() || !s.tasks[s.tasks.len() - 1].is_empty() { s.tasks.push([]) }
-    if s.tasks.len() > MOST_TASKS { s.tasks = s.tasks.slice(1, s.tasks.len()) }
 }
 
 /// Tells it how the project is checked, so that it does not have to find out.
@@ -418,6 +482,12 @@ pub fn Session.step(mut s: Session) -> Option<Ending>
             s.go_blind()
             return .None
         }
+        if s.effort != .Usual && is_about_effort(problem) {
+            s.effort = .Usual
+            Person.tell(.TakesNoEffort)
+            return .None
+        }
+        if s.take_spare(problem) { return .None }
         // Only once: when that did not help, the person has to know.
         if !is_too_long(problem) || s.was_too_long { fail problem.clone() }
         s.was_too_long = true
@@ -453,6 +523,16 @@ pub fn Session.step(mut s: Session) -> Option<Ending>
     if s.is_stopped || Stop.is_asked() { .Some(.Stopped) } else { .None }
 }
 
+/// Lets the other model go on until the end of the task, if there is one that may do better.
+priv fn Session.take_spare(mut s: Session, problem: ModelError) -> bool needs { Person } {
+    let .Some(spare) = s.spare.clone() else { return false }
+    if s.first.is_some() || spare.name == s.model || !is_worth_another(problem) { return false }
+    s.first = .Some(s.offer())
+    s.use_model(spare)
+    Person.tell(.Switches { model: spare.name.clone(), why: words_of(problem) })
+    true
+}
+
 /// Sends messages to the model, and counts what that took.
 priv fn Session.ask(mut s: Session, messages: Vec<Message>, is_told: bool) -> std.Result<Reply, ModelError>
     needs { Model }
@@ -460,7 +540,8 @@ priv fn Session.ask(mut s: Session, messages: Vec<Message>, is_told: bool) -> st
     let (model, tools) = (s.model.clone(), s.tools.clone())
     let outer = s.outer.clone()
     let latest = with_latest_images(messages, MOST_IMAGE_DATA)
-    let request = Request { model, messages: latest, tools, outer, is_told, is_fenced: s.is_fenced }
+    let (is_fenced, effort) = (s.is_fenced, s.effort)
+    let request = Request { model, messages: latest, tools, outer, is_told, is_fenced, effort }
     let answered = try Model.complete(request)
     if answered is .Ok(reply) { s.used.add(reply.usage) }
     answered

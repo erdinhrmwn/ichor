@@ -1,0 +1,110 @@
+/// What is different from the last commit, read from the files of Git itself.
+namespace ichor
+
+/// So many files are shown one by one.
+priv const MOST_DIFFERENCES: u64 = 200
+
+/// A file that is different. A side is nothing when the file is not there, and neither is known when it is no
+/// text or too large.
+pub struct Difference {
+    /// From the project on.
+    pub path: str
+    pub before: Option<str>
+    pub after: Option<str>
+    pub is_text: bool = true
+}
+
+/// The files of a project that differ from its last commit, also those that Git does not know yet.
+priv fn differences_of(folder: str) -> Vec<Difference>
+    needs { std.sys.Fs, std.sys.Env }
+    fails { ToolError }
+{
+    try {
+        let repo = git.open(folder)?
+        let changed = git.status.status(repo, git.status.Options.default())?
+        // Before the first commit everything is new.
+        let head = git.refs.resolve_head(repo)?
+        let store = git.object.Store.open(repo)?
+        // The package knows nothing of what the person ignores in all projects.
+        let known = files_not_ignored(folder, folder)
+        let out: Vec<Difference> = []
+        for entry in changed {
+            let whole = "${slashed(repo.root)}/${entry.path}"
+            if !is_below(folder, whole) { continue }
+            let path = whole[folder.len() + 1..].clone()
+            if entry.worktree == .Untracked && !known.contains(path) { continue }
+            let before: Option<Vec<u8>> = .None
+            if head is .Some(commit) {
+                let tree = store.peel_to_tree(commit)?
+                let found: Option<git.object.TreeEntry> = try store.read_tree_path(tree, entry.path)
+                if found is .Some(one) { before = .Some(store.read_blob(one.oid)?) }
+            }
+            let old: Option<str> = .None
+            if before is .Some(bytes) { old = text_from(bytes) }
+            let new: Option<str> = .None
+            let read = try std.sys.Fs.read_regular_bounded_nofollow(whole, LARGEST_FILE)
+            if read is .Ok(bytes) { new = text_from(bytes.view_of()) }
+            let is_text = old.is_some() == before.is_some() && new.is_some() == is_there(whole)
+            if old == new && is_text { continue }
+            out.push(Difference { path, before: old, after: new, is_text })
+        }
+        out
+    } catch {
+        std.sys.IoError { kind, .. } => fail ToolError { why: "the repository cannot be read: $kind" }
+        _ => fail ToolError { why: "this folder is in no repository of Git, or that cannot be read" }
+    }
+}
+
+/// Nothing when it is no text.
+priv fn text_from(bytes: [u8]) -> Option<str> {
+    if std.bytes.find_byte(bytes, 0, bytes.len, 0) < bytes.len { return .None }
+    (try std.text.from_utf8_slice(bytes)).ok()
+}
+
+/// The same as a patch, such as Git writes it.
+pub fn Difference.patch(d: Difference) -> str {
+    if !d.is_text { return "(${d.path} is different, and is no text)\n" }
+    let old_mode: u32 = if d.before.is_some() { TEXT_MODE } else { 0 }
+    let new_mode: u32 = if d.after.is_some() { TEXT_MODE } else { 0 }
+    let (old, new) = (d.before.clone() ?? "", d.after.clone() ?? "")
+    let patch = git.diff.format_file_patch(
+        d.path,
+        old_mode,
+        new_mode,
+        .None,
+        .None,
+        std.bytes.of_str(old),
+        std.bytes.of_str(new),
+        AROUND,
+    )
+    std.text.from_utf8_lossy(patch.view_of())
+}
+
+/// How Git writes down that something is a file and no program.
+priv const TEXT_MODE: u32 = 33188
+
+/// Shows the person what is different from the last commit.
+priv fn show_difference(desk: Desk) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty } {
+    let all = differences_of(desk.folder) catch {
+        ToolError { why } => {
+            let _ = complain(why)
+            return
+        }
+    }
+    if all.is_empty() { say("\n${noted(desk.theme, "diff", "nothing is different from the last commit")}") }
+    if all.len() > MOST_DIFFERENCES {
+        let count = "${all.len()} files, of which these are the first $MOST_DIFFERENCES"
+        say("\n${noted(desk.theme, "diff", count)}")
+    }
+    for one in all[0..std.num.min(all.len(), MOST_DIFFERENCES)] {
+        if !one.is_text {
+            say(noted(desk.theme, "diff", "${one.path}, which is no text"))
+        } else if one.after is .Some(after) {
+            let path = "${desk.folder}/${one.path}"
+            let change = Change { path, before: one.before.clone(), after: after.clone() }
+            say(change_card(desk.theme, change, desk.folder, screen_width()))
+        } else {
+            say(noted(desk.theme, "gone", one.path))
+        }
+    }
+}

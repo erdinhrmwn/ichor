@@ -8,7 +8,45 @@ priv struct Choices {
     models: Map<str, str> = Map.new()
     /// How much each of these can take, or 0 when their server does not tell.
     rooms: Map<str, u64> = Map.new()
+    /// The model that goes on when the chosen one cannot, by the address of the server.
+    spares: Map<str, str> = Map.new()
 }
+
+/// The model that goes on when the chosen one cannot.
+priv fn spare_model(place: str) -> Option<Offer> needs { std.sys.Fs, std.sys.Env } {
+    let .Some(name) = choices().spares.lookup(place) else { return .None }
+    .Some(model_named(name))
+}
+
+/// Lets the person choose that one, or none.
+priv fn choose_spare(place: str, theme: Theme) -> Option<Offer>
+    needs { Model, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty }
+{
+    let now = choices().spares.lookup(place) ?? ""
+    let offers = Model.offers() catch {
+        problem => {
+            let _ = complain("cannot ask for the models: ${words_of(problem)}")
+            return spare_model(place)
+        }
+    }
+    let names: Vec<str> = [NO_SPARE]
+    for offer in offers { names.push(offer.name.clone()) }
+    let hint = "goes on when the chosen model is busy or out of reach"
+    let menu = Menu.with_search(names, if now.is_empty() { NO_SPARE } else { now })
+    let .Some(number) = choose(theme, "spare", hint, move menu) else { return spare_model(place) }
+    change_choices() { mut all =>
+        if number == 0 {
+            let _ = all.spares.remove(place)
+        } else {
+            all.spares.insert(place.clone(), names[number].clone())
+            all.rooms.insert(names[number].clone(), offers[number - 1].room)
+        }
+    }
+    say("\n${noted(theme, "spare", names[number])}")
+    if number == 0 { .None } else { .Some(offers[number - 1].clone()) }
+}
+
+priv const NO_SPARE: str = "none"
 
 /// The model that was chosen for this server before, or else one that the person chooses now.
 priv fn model_to_use(place: str, theme: Theme) -> Option<Offer>
@@ -76,12 +114,21 @@ priv fn choices() -> Choices needs { std.sys.Fs, std.sys.Env } {
 }
 
 priv fn remember(place: str, model: Offer) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    change_choices() { mut all =>
+        all.models.insert(place.clone(), model.name.clone())
+        all.rooms.insert(model.name.clone(), model.room)
+    }
+}
+
+/// Changes what is remembered, on top of what another Ichor may have remembered meanwhile.
+priv fn change_choices(change: (mut Choices) -> () from { change })
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
     let file = choices_file()
     try {
         alone_with<(), std.sys.IoError>(file) {
             let all = choices()
-            all.models.insert(place.clone(), model.name.clone())
-            all.rooms.insert(model.name.clone(), model.room)
+            change(mut all)
             std.sys.write_text(file, std.json.encode_pretty(all))?
         }?
     } catch {

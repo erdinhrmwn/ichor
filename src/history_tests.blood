@@ -1,0 +1,70 @@
+namespace ichor
+
+priv const TO_TWO: str = "{\"path\":\"a.txt\",\"old\":\"one\",\"new\":\"two\"}"
+priv const TO_THREE: str = "{\"path\":\"a.txt\",\"old\":\"two\",\"new\":\"three\"}"
+
+test "the person goes back to a task, with the files, without them, or with nothing else" {
+    let read = calls("read_file", "{\"path\":\"a.txt\"}")
+    let (to_two, to_three) = (calls("edit_file", TO_TWO), calls("edit_file", TO_THREE))
+    let script = [read, to_two, says("Two."), to_three, says("Three.")]
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Jobs.Script,
+        Model.Script(script.to_vec()),
+        Person.Willing,
+    } {
+        std.sys.Fs.make_dir_all("/project")?
+        std.sys.write_text("/project/a.txt", "one\n")?
+        let s = session()
+        let _ = s.work("Make it two")?
+        let _ = s.work("Make it three")?
+        let kept = s.record()
+        assert about_turn(s.past_turns(), 0) == "1 file changed since"
+
+        // Through what is kept, as a person may come back tomorrow.
+        let both = session()
+        both.resume(std.json.decode<Record>(std.json.encode(kept))?)
+        assert both.rewind(1, .Both).len() == 1
+        assert std.sys.Fs.read_text("/project/a.txt")? == "two\n"
+        assert both.last_words() == "Two." && both.past_turns().len() == 1
+        assert both.rewind(0, .Both).len() == 1 && both.length() == 0
+        assert std.sys.Fs.read_text("/project/a.txt")? == "one\n"
+
+        std.sys.write_text("/project/a.txt", "three\n")?
+        let words = session()
+        words.resume(kept)
+        assert words.rewind(1, .Words).is_empty()
+        assert std.sys.Fs.read_text("/project/a.txt")? == "three\n"
+        assert words.messages[words.messages.len() - 1].words().starts_with("(Files may have changed since")
+
+        let files = session()
+        files.resume(kept)
+        assert files.rewind(0, .Files).len() == 2 && files.last_words() == "Three."
+        assert std.sys.Fs.read_text("/project/a.txt")? == "one\n"
+    }
+}
+
+test "a task that was joined with what stood before is taken out alone" {
+    provide { std.sys.MemFs } {
+        let s = session()
+        s.hear("(I ran this command myself: ls)")
+        s.begin("Fix it")
+        assert s.length() == 1
+        let _ = s.rewind(0, .Words)
+        assert s.length() == 1 && s.messages[1].words() == "(I ran this command myself: ls)"
+    }
+}
+
+test "a conversation is written down without what the tools gave back" {
+    let call = calls("run", "{\"command\":\"cat `x`\\nls\"}")
+    let answer = Message { role: .Tool, content: .Some("SECRET"), tool_call_id: .Some("a") }
+    let messages: Vec<Message> = [Message.new(.User, "Look"), call, answer, says("Done.")]
+    let text = as_markdown(Record { folder: "/p", title: "Look\nhere", messages, used: Usage {} })
+    assert text == "# Look here\n\n## You\n\nLook\n\n- `run`: `cat 'x' ls`\n\n## Ichor\n\nDone.\n"
+}

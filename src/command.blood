@@ -8,20 +8,27 @@ pub enum Command {
     Resume
     Compact
     Model
+    Spare
+    Think
     Settings
     Permissions
     Servers
     Running
     Status
     Undo
+    Rewind
+    Fork
     Diff
+    Review
+    Export
     Init
     Exit
 }
 
-priv const COMMANDS: [Command; 14] = [
-    .Help, .New, .Resume, .Compact, .Model, .Settings, .Permissions, .Servers, .Running, .Status, .Undo, .Diff
-    .Init, .Exit
+priv const COMMANDS: [Command; 20] = [
+    .Help, .New, .Resume, .Compact, .Model, .Spare, .Think, .Settings, .Permissions, .Servers, .Running
+    .Status, .Undo
+    .Rewind, .Fork, .Diff, .Review, .Export, .Init, .Exit
 ]
 
 priv const KEYS: str = """
@@ -56,13 +63,19 @@ pub fn Command.name(c: Command) -> str {
         .Resume => "/resume"
         .Compact => "/compact"
         .Model => "/model"
+        .Spare => "/spare"
+        .Think => "/think"
         .Settings => "/settings"
         .Permissions => "/permissions"
         .Servers => "/mcp"
         .Running => "/running"
         .Status => "/status"
         .Undo => "/undo"
+        .Rewind => "/rewind"
+        .Fork => "/fork"
         .Diff => "/diff"
+        .Review => "/review"
+        .Export => "/export"
         .Init => "/init"
         .Exit => "/exit"
     }
@@ -75,13 +88,19 @@ pub fn Command.about(c: Command) -> str {
         .Resume => "go on with an earlier conversation in this folder"
         .Compact => "sum the conversation up, so that it takes fewer tokens"
         .Model => "take another model"
+        .Spare => "a model that goes on when the other one cannot"
+        .Think => "how much the model thinks before it answers"
         .Settings => "what is shown while it works, and the sandbox"
         .Permissions => "what runs without asking in this project"
         .Servers => "servers for tools, and what they offer"
         .Running => "commands that go on in the background, and stopping them"
         .Status => "server, model, folder and tokens so far"
         .Undo => "take back what the last task changed in files"
+        .Rewind => "go back to before one of your tasks, with the files or without"
+        .Fork => "go on in a copy, and keep the conversation until here"
         .Diff => "what is different from the last commit"
+        .Review => "let another agent look for mistakes in that"
+        .Export => "write the conversation into a file"
         .Init => "write AGENTS.md, which tells agents about this project"
         .Exit => "leave"
     }

@@ -11,6 +11,8 @@ pub struct Settings {
     pub looks_for_updates: bool = true
     /// Whether the terminal calls the person when a longer task has ended, or there is a question.
     pub calls: bool = true
+    /// How much the model is asked to think.
+    pub effort: Effort = .Usual
 }
 
 /// A file that is damaged or missing means the settings from the beginning.
@@ -63,6 +65,32 @@ priv fn change_settings(theme: Theme) needs { std.sys.Fs, std.sys.Env, std.sys.S
         }
         continue()
     }
+}
+
+/// Lets the person choose how much the model thinks, for this session and later ones.
+priv fn choose_effort(theme: Theme, now: Effort) -> Effort
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty }
+{
+    let all: [Effort; 4] = [.Usual, .Low, .Medium, .High]
+    let names: Vec<str> = ["usual", "low", "medium", "high"]
+    let usual = "as the server does it by itself"
+    let abouts: Vec<str> = [usual, "fast, for small things", "", "slow, for hard things"]
+    let hint = "more of it takes longer, and more tokens"
+    let .Some(number) = choose(theme, "think", hint, Menu.with_abouts(names, abouts)) else { return now }
+    let file = settings_file()
+    try {
+        alone_with<(), std.sys.IoError>(file) {
+            let latest = settings()
+            latest.effort = all[number]
+            std.sys.write_text(file, std.json.encode_pretty(latest))?
+        }?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let _ = complain("cannot remember this in $file: $kind")
+        }
+    }
+    say("\n${noted(theme, "think", names[number])}")
+    all[number]
 }
 
 /// What a person has to know about the commands of a session.

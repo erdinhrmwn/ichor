@@ -115,6 +115,11 @@ pub fn Voice.tell(mut v: Voice, theme: Theme, event: Event)
             v.end_thoughts(theme)
             say(noted_loud(theme, "lost", "$why. Asking again in $seconds s"))
         }
+        .Switches { model, why } => {
+            say(noted_loud(theme, "model", why))
+            say(noted(theme, "", "$model goes on until the end of this task"))
+        }
+        .TakesNoEffort => say(noted(theme, "think", "the server does not take a wish for that"))
         .Uses { tool, about } => say(noted(theme, short_name(tool), about))
         .Ran { output, end, tenths } => {
             say(output_card(theme, output, "$end${short_time(tenths)}", screen_width()))

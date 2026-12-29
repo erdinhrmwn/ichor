@@ -19,8 +19,21 @@ pub struct Record {
     pub title: str
     pub messages: Vec<Message>
     pub used: Usage
-    /// What was changed in files, by task, so that it can still be taken back.
+    /// The tasks of the person, so that they can still go back to each of them.
+    pub turns: Vec<Turn> = []
+    /// The same before version 0.8, when only the changes were kept.
     pub tasks: Vec<Vec<Change>> = []
+}
+
+/// A task of the person: where it begins in the conversation, and what it has changed in files.
+@derive(std.Json)
+pub struct Turn {
+    pub said: str = ""
+    /// The number of its message. Nothing when that was summed up since.
+    pub at: Option<u64> = .None
+    /// What stood in that message before, as two of the person in a row become one.
+    pub before: str = ""
+    pub changes: Vec<Change> = []
 }
 
 /// A record that was found, with its name: the time when it began.
