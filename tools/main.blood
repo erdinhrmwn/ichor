@@ -7,6 +7,8 @@ priv const HELP: str = """
 
     Usage: release                For this system.
            release linux-x86_64   For Intel and AMD, on a system with their C library for cross-compiling.
+           release packages FILE  Writes Formula/ichor.rb for Homebrew and dist/winget/ for Winget, with the
+                                  digests in FILE: the SHA256SUMS of the release that package.blood names.
 
     Start it in the folder tools.
     """
@@ -31,11 +33,16 @@ priv struct Part { path: str, rights: u32, bytes: Vec<u8> }
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.contains("--help") || args.len() > 1 {
+        let is_for_packages = args.len() == 2 && args[0] == "packages"
+        if args.contains("--help") || args.len() > 1 && !is_for_packages {
             say("$HELP\n")
             return if args.contains("--help") { 0 } else { 2 }
         }
         try {
+            if is_for_packages {
+                make_packages(args[1])?
+                return 0
+            }
             let here = this_system()?
             let wanted = if args.is_empty() { here.clone() } else { args[0].clone() }
             make_release(here, wanted)?

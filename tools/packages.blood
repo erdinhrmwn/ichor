@@ -1,0 +1,122 @@
+/// What package managers are told about a release: a formula for Homebrew, and manifests for Winget.
+namespace release
+
+priv const PLACE: str = "https://github.com/erdinhrmwn/ichor"
+priv const ABOUT: str = "Coding agent for the terminal, for any server that is compatible with OpenAI"
+priv const WINGET_NAME: str = "erdinhrmwn.ichor"
+priv const WINGET_SCHEMA: str = "1.28.0"
+
+/// Writes all of them, with the digests that a release offers in its `SHA256SUMS`.
+priv fn make_packages(sums: str) needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    let version = version_in(read_text("../package.blood")?)
+    let known = read_text(sums)?
+    for folder in ["../Formula", "../$DIST/winget"] {
+        std.sys.Fs.make_dir_all(folder) catch {
+            std.sys.IoError { kind, .. } => fail Problem { why: "cannot make $folder: $kind" }
+        }
+    }
+    write("../Formula/ichor.rb", std.bytes.of_str(formula(version, known)?))?
+    for (name, text) in winget_files(version, known)? {
+        write("../$DIST/winget/$name", std.bytes.of_str(text))?
+    }
+    say("Version $version is in Formula/ichor.rb and $DIST/winget/\n")
+}
+
+/// The digest of a file in a list as `sha256sum` writes it.
+priv fn digest_of(file: str, sums: str) -> str fails { Problem } {
+    for line in sums.lines() {
+        let digest = line.split(" ")[0].clone()
+        if digest.len() == 64 && line.ends_with(" $file") { return digest }
+    }
+    fail Problem { why: "there is no digest of $file" }
+}
+
+priv fn formula(version: str, sums: str) -> str fails { Problem } {
+    let mac = indented(source_of(version, "ichor-macos-arm64.tar.gz", sums)?, 4)
+    let arm = indented(source_of(version, "ichor-linux-arm64.tar.gz", sums)?, 6)
+    let intel = indented(source_of(version, "ichor-linux-x86_64.tar.gz", sums)?, 6)
+    """
+    # Made by tools/packages.blood for each release.
+    class Ichor < Formula
+      desc "$ABOUT"
+      homepage "https://erdinhrmwn.github.io/ichor/"
+      version "$version"
+      license "MIT"
+
+      on_macos do
+        depends_on arch: :arm64
+        depends_on macos: :sequoia
+    $mac
+      end
+
+      on_linux do
+        on_arm do
+    $arm
+        end
+        on_intel do
+    $intel
+        end
+      end
+
+      def install
+        bin.install "ichor"
+        doc.install "licenses"
+      end
+
+      test do
+        assert_match version.to_s, shell_output("#{bin}/ichor --version")
+      end
+    end
+
+    """
+}
+
+priv fn source_of(version: str, file: str, sums: str) -> str fails { Problem } {
+    "url \"$PLACE/releases/download/v$version/$file\"\nsha256 \"${digest_of(file, sums)?}\""
+}
+
+priv fn indented(text: str, by: u64) -> str {
+    std.text.join([ "${" ".repeat(by)}$line" for line in text.lines() ], "\n")
+}
+
+/// The three files that Winget wants for a version, with their names.
+priv fn winget_files(version: str, sums: str) -> Vec<(str, str)> fails { Problem } {
+    let file = "ichor-windows-x86_64.zip"
+    let digest = std.text.upper(digest_of(file, sums)?)
+    let head = "PackageIdentifier: $WINGET_NAME\nPackageVersion: $version"
+    let end = "ManifestVersion: $WINGET_SCHEMA\n"
+    let installer = """
+        $head
+        InstallerType: zip
+        NestedInstallerType: portable
+        NestedInstallerFiles:
+          - RelativeFilePath: ichor.exe
+            PortableCommandAlias: ichor
+        Installers:
+          - Architecture: x64
+            InstallerUrl: $PLACE/releases/download/v$version/$file
+            InstallerSha256: $digest
+        ManifestType: installer
+        $end
+        """
+    let words = """
+        $head
+        PackageLocale: en-US
+        Publisher: Erdin
+        PublisherUrl: https://github.com/erdinhrmwn
+        PackageName: Ichor
+        PackageUrl: https://erdinhrmwn.github.io/ichor/
+        License: MIT
+        LicenseUrl: $PLACE/blob/v$version/LICENSE
+        ShortDescription: $ABOUT
+        Moniker: ichor
+        ReleaseNotesUrl: $PLACE/releases/tag/v$version
+        ManifestType: defaultLocale
+        $end
+        """
+    [
+        ("$WINGET_NAME.installer.yaml", installer)
+        ("$WINGET_NAME.locale.en-US.yaml", words)
+        ("$WINGET_NAME.yaml", "$head\nDefaultLocale: en-US\nManifestType: version\n$end")
+    ]
+}

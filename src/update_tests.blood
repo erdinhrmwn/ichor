@@ -16,3 +16,10 @@ test "versions are compared by their numbers, and never lead back" {
         assert !is_newer(one, other)
     }
 }
+
+test "a program of a package manager is left to that" {
+    let brew = manager_of("/opt/homebrew/Cellar/ichor/1.0.0/bin/ichor")
+    assert brew is .Some((_, line)) && line == "brew upgrade ichor"
+    assert manager_of("D:/apps/Microsoft/WinGet/Packages/x/ichor.exe").is_some()
+    assert manager_of("/home/a/.local/bin/ichor").is_none()
+}

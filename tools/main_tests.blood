@@ -31,3 +31,19 @@ test "the version is the one of the package" {
     assert system_named("windows-x86_64").archive == "ichor-windows-x86_64.zip"
     assert system_named("linux-arm64").archive == "ichor-linux-arm64.tar.gz"
 }
+
+test "package managers are told where each file is, and what it has to be" {
+    let sums = ""
+    for name in ["macos-arm64.tar.gz", "linux-arm64.tar.gz", "linux-x86_64.tar.gz", "windows-x86_64.zip"] {
+        sums.push("${"ab".repeat(32)}  ichor-$name\n")
+    }
+    let text = formula("1.2.3", sums)?
+    assert text.starts_with("# Made by") && text.ends_with("\nend\n")
+    assert text.contains("\n  version \"1.2.3\"\n")
+    let url = "$PLACE/releases/download/v1.2.3/ichor-macos-arm64.tar.gz"
+    assert text.contains("\n    url \"$url\"\n    sha256 \"abab")
+    let files = winget_files("1.2.3", sums)?
+    assert files.len() == 3 && files[0].1.contains("\n  - RelativeFilePath: ichor.exe\n")
+    assert files[0].1.contains("InstallerSha256: ABAB") && files[2].1.ends_with("ManifestVersion: 1.28.0\n")
+    assert (try formula("1.2.3", "")).is_err()
+}

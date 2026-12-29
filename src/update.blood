@@ -98,6 +98,14 @@ priv fn update() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys
     }
 }
 
+/// The package manager that has installed a program, and what to run there. It would not know of a new one
+/// that came another way.
+priv fn manager_of(path: str) -> Option<(str, str)> {
+    if path.contains("/Cellar/") { return .Some(("Homebrew", "brew upgrade ichor")) }
+    if path.contains("/WinGet/") { return .Some(("Winget", "winget upgrade erdinhrmwn.ichor")) }
+    .None
+}
+
 /// The folder that this program lies in, so that the new one takes its place.
 priv fn folder_of_program() -> str needs { std.sys.Fs, std.sys.Process } fails { ToolError } {
     let path = try {
@@ -107,6 +115,9 @@ priv fn folder_of_program() -> str needs { std.sys.Fs, std.sys.Process } fails {
     }
     let folder = folder_of(path) catch {
         NotFound => fail ToolError { why: "cannot tell where it is installed" }
+    }
+    if manager_of(path) is .Some((manager, line)) {
+        fail ToolError { why: "$manager keeps this one up to date: run $line" }
     }
     let name = path[folder.len() + 1..]
     if name != "ichor" && name != "ichor.exe" {
