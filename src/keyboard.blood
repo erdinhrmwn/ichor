@@ -28,7 +28,7 @@ pub fn Keyboard.open() -> Keyboard
     fails { std.sys.IoError }
 {
     // Windows lets only one who may also write change how a console behaves.
-    let how = if std.os.target() is .Windows { std.sys.OpenHow.ReadWrite } else { .Read }
+    let how = if std.os.target() is .Windows { std.sys.OpenHow.ReadWrite } else { std.sys.OpenHow.Read }
     let file = std.sys.Fs.open(keyboard_file(), how)?
     match try std.sys.Tty.raw_mode(file) {
         .Ok(before) => {
