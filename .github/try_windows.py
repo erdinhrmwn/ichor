@@ -22,7 +22,10 @@ class Model(http.server.BaseHTTPRequestHandler):
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model); threading.Thread(target=server.serve_forever, daemon=True).start()
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("ICHOR_") and k != "HOME"}; ENV.update(USERPROFILE=HOME, ICHOR_ENDPOINT=f"http://127.0.0.1:{server.server_port}", ICHOR_API_KEY="k")
 def check(name, ok, more=""): print("ok  " if ok else "BAD ", name, "" if ok else ascii(str(more))[-700:], flush=True); ok or bad.append(name)
-def told(n=0): return [m["content"] for m in bodies[-1]["messages"] if m["role"] == "tool"][-1 - n]
+def told(n=0):
+    t = [m["content"] for m in bodies[-1]["messages"] if m["role"] == "tool"]
+    return t[-1 - n] if len(t) > n else f"nothing after {time.time() - START:.0f} s"
+START = time.time()
 
 # without a console
 answers[:] = [[("read_file", {"path": "a.txt"})], [("edit_file", {"path": "a.txt", "old": "one\ntwo", "new": "1\n2"}), ("run", {"command": "whoami"}), ("read_file", {"path": ".env"}), ("read_file", {"path": ".env."}), ("read_file", {"path": "src\\b.ts"}), ("list_files", {"folder": "."})], "Done."]
@@ -51,7 +54,7 @@ class Console:
 def plain(t): return re.sub(r"\x1b(\[[0-9;?<>]*[a-zA-Z]|\][^\x07]*\x07|[78])", "", t)
 c = Console("--model", "m"); o = c.until("commands"); check("it begins in a console, with its frame", "ICHOR" in o and "\u256d" in o and "\u2570" in o, o)
 answers[:] = ["H\u00e9llo \U0001f600."]; c.key("hi"); c.key("\x1b[D"); c.key("X"); c.key("\r"); o = c.until("llo"); check("keys and arrows", bodies[-1]["messages"][-1]["content"].startswith("hXi"), bodies[-1]["messages"][-1]); check("words beyond ASCII", "H\u00e9llo" in o, o); c.until("commands")
-answers[:] = [[("run", {"command": "Write-Output \"$env:USERNAME $(1+1) \u00e9\"; Get-Content .env"})], "Ran."]; c.key("run"); c.key("\r"); o = c.until("allow"); check("a command is asked for", "Write-Output" in o, o); c.key("y"); c.until("Ran\\."); check("and runs in PowerShell", " 2 \u00e9" in told() and "exit status 0" in told(), told()); c.until("commands")
+answers[:] = [[("run", {"command": "Write-Output \"$env:USERNAME $(1+1) \u00e9\"; Get-Content .env"})], "Ran."]; c.key("run"); c.key("\r"); o = c.until("allow"); check("a command is asked for", "Write-Output" in o, o); c.key("y"); t0 = time.time(); o = c.until("Ran\\.", 40); print(f"     it took {time.time() - t0:.1f} s"); check("and runs in PowerShell", " 2 \u00e9" in told() and "exit status 0" in told(), told() + " | " + o); c.until("commands")
 answers[:] = [[("run", {"command": "Start-Sleep 60"})], "Late."]; c.key("wait"); c.key("\r"); c.until("allow"); c.key("y"); time.sleep(3); t0 = time.time(); c.key("\x03"); o = c.until("stopped", 12); check("Ctrl-C stops a command, and not Ichor", "stopped" in o and time.time() - t0 < 6 and c.p.isalive(), o); time.sleep(1)
 left = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'powershell.exe' -and $_.CommandLine -like '*EncodedCommand*' }).Count"], capture_output=True, text=True).stdout.strip(); check("nothing of it is left", left in ("", "0"), left)
 answers[:] = ["A dot."]; c.until("commands", 3); c.key("\x1b[200~" + '"' + os.path.join(HOME, "shot 1.png") + '"' + "\x1b[201~"); c.key(" what"); c.key("\r"); c.until("A dot"); check("an image that is dragged in", isinstance(bodies[-1]["messages"][-1]["content"], list), bodies[-1]["messages"][-1])
