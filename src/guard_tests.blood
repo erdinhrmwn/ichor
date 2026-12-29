@@ -103,6 +103,7 @@ test "without a sandbox a command is a plain one, and the model has nothing to a
         assert is_shell || std.os.target() is .Windows && command.program.ends_with("powershell.exe")
         let (about, schema) = about_commands(false)
         assert !about.contains("internet") && !schema.contains("internet")
+        if !has_sandbox() { return }
         let (fenced_about, fenced_schema) = about_commands(true)
         assert fenced_about.contains("internet") && fenced_schema.contains("internet")
     }
