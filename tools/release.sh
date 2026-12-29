@@ -52,8 +52,11 @@ while [ -L "$found" ]; do
     *) found=$(dirname "$found")/$target ;;
   esac
 done
+terms=$(dirname "$found")
+# On Windows the program lies in a folder below them.
+if [ "$wanted" = windows-x86_64 ]; then terms=$terms/..; fi
 for file in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
-  cp "$(dirname "$found")/$file" "$work/licenses/blood-$file" || stop "there is no $file beside $found"
+  cp "$terms/$file" "$work/licenses/blood-$file" || stop "there is no $file in $terms"
 done
 
 # Without the name of who packed it. The two systems have different programs for this.
