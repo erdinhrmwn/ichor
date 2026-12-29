@@ -107,6 +107,8 @@ function addCopyButton(block) {
   button.type = 'button';
   button.className = 'copy';
   button.textContent = 'Copy';
+  // Says "Copied" to those who do not see it.
+  button.setAttribute('aria-live', 'polite');
   button.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(block.textContent.trimEnd());
@@ -165,10 +167,40 @@ function startTabs(frame) {
   frame.removeAttribute('aria-label');
   frame.dataset.on = '';
   frame.prepend(list);
-  open(0);
+  // Someone on Windows sees the command for Windows first.
+  const forWindows = panels.findIndex((panel) => 'windows' in panel.dataset);
+  open(navigator.userAgent.includes('Windows') && forWindows > 0 ? forWindows : 0);
+}
+
+// Marks in the contents which part is being read.
+function followReading(contents) {
+  const links = [...contents.querySelectorAll('a')];
+  const headings = links.map((link) => document.getElementById(link.hash.slice(1)));
+  let isWaiting = false;
+
+  function mark() {
+    isWaiting = false;
+    const top = innerHeight / 4;
+    const reached = headings.findLastIndex((heading) => heading.getBoundingClientRect().top < top);
+    links.forEach((link, index) => {
+      if (index === reached) link.setAttribute('aria-current', 'true');
+      else link.removeAttribute('aria-current');
+    });
+  }
+
+  addEventListener('scroll', () => {
+    if (isWaiting) return;
+    isWaiting = true;
+    requestAnimationFrame(mark);
+  }, { passive: true });
+  mark();
 }
 
 const session = document.getElementById('session');
 if (session) startSession(session);
 document.querySelectorAll('[data-tabs]').forEach(startTabs);
-if (navigator.clipboard) document.querySelectorAll('.text pre, .tabs pre').forEach(addCopyButton);
+const contents = document.querySelector('.contents');
+if (contents) followReading(contents);
+// What Ichor prints is marked as text. Nobody needs to copy that.
+const COMMANDS = '.text pre:not(:has(.language-text)), .tabs pre';
+if (navigator.clipboard) document.querySelectorAll(COMMANDS).forEach(addCopyButton);

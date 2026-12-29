@@ -40,9 +40,12 @@ priv fn pages() -> Vec<Page> {
 }
 
 priv const OUT: str = "dist"
+/// Where the site stands on its server. Only the page for wrong addresses needs it.
+priv const ROOT: str = "/ichor/"
 /// Files that are copied as they are.
-priv const COPIED: [str; 5] = [
-    "style.css", "session.js", "fonts/plex-mono-400.otf", "fonts/plex-mono-700.otf", "fonts/OFL.txt"
+priv const COPIED: [str; 6] = [
+    "style.css", "session.js", "icon.svg",
+    "fonts/plex-mono-400.otf", "fonts/plex-mono-700.otf", "fonts/OFL.txt"
 ]
 
 priv enum Problem { Problem { why: str } }
@@ -80,12 +83,52 @@ priv fn menu(all: Vec<Page>, open: str) -> str {
     out
 }
 
-/// The headings of a page, to go to.
+/// The headings of a page, to go to. Those of the third level stand below the one they belong to.
 priv fn contents(html: str) -> str {
     let out = ""
-    for heading in all_between(html, "<h2 id=\"", "</h2>") {
+    for part in all_between(html, "<h", "</h") {
+        let is_below = part.starts_with("3 id=\"")
+        if !is_below && !part.starts_with("2 id=\"") { continue }
+        let heading = part["2 id=\"".len()..]
         let cut = heading.find("\">") ?? 0
-        out.push("<li><a href=\"#${heading[0..cut]}\">${heading[cut + 2..]}</a></li>\n")
+        let mark = if is_below { " class=\"below\"" } else { "" }
+        out.push("<li$mark><a href=\"#${heading[0..cut]}\">${heading[cut + 2..]}</a></li>\n")
+    }
+    out
+}
+
+/// A line of code whose options stay whole: a broken `-o` reads as something else.
+priv fn with_whole_options(line: str) -> str {
+    let words: Vec<str> = []
+    for word in line.split(" ") {
+        words.push(if word.starts_with("-") { "<span class=\"whole\">$word</span>" } else { word.clone() })
+    }
+    std.text.join(words, " ")
+}
+
+/// Lets long addresses in commands break after a slash, and not within a word.
+priv fn with_breaks(html: str) -> str {
+    let parts = html.split("<pre><code")
+    let out = parts[0].clone()
+    for part in parts.slice(1, parts.len()) {
+        let end = part.find("</code>") ?? 0
+        out.push("<pre><code")
+        // The first line begins with the end of the tag, which has no options in it.
+        let lines: Vec<str> = []
+        let inside = part[0..end].clone()
+        for line in inside.split("\n") { lines.push(with_whole_options(line)) }
+        let code = std.text.join(lines, "\n").replace("</span>", "<end>").replace("/", "/<wbr>")
+        out.push(code.replace("/<wbr>/<wbr>", "//").replace("<end>", "</span>"))
+        out.push(part[end..])
+    }
+    out
+}
+
+/// The page for wrong addresses can appear in any folder, so its links begin at the root.
+priv fn from_root(html: str, names: Vec<str>) -> str {
+    let out = html.clone()
+    for name in names {
+        out = out.replace("href=\"$name", "href=\"$ROOT$name").replace("src=\"$name", "src=\"$ROOT$name")
     }
     out
 }
@@ -95,7 +138,7 @@ priv fn body_of(all: Vec<Page>, page: Page) -> str needs { std.sys.Fs } fails { 
     let html = md.to_html(text_of(page.source)?)
     for other in all { html = html.replace("href=\"${other.name}.md", "href=\"${other.name}.html") }
     let wide = "<div class=\"wide\" tabindex=\"0\" role=\"group\" aria-label=\"Table\"><table>"
-    html.replace("<table>", wide).replace("</table>", "</table></div>")
+    with_breaks(html.replace("<table>", wide).replace("</table>", "</table></div>"))
 }
 
 /// What is filled into the frame that all pages share.
@@ -141,7 +184,7 @@ priv fn build() -> u64 needs { std.sys.Fs } fails { Problem } {
 
     let home = text_of("look/home.html")?
     let about = "A coding agent for the terminal that asks before it changes a file or runs a command."
-    let first = Filling { title: "Ichor", about, menu: menu(all, ""), body: home }
+    let first = Filling { title: "Ichor", about, menu: menu(all, ""), body: with_breaks(home) }
     made.insert("index.html", filled(frame, first))
     for page in all {
         // The contents stand between the title and the text.
@@ -160,6 +203,16 @@ priv fn build() -> u64 needs { std.sys.Fs } fails { Problem } {
         made.insert("${page.name}.html", filled(frame, filling))
     }
     check_links(made)?
+
+    let missing = Filling {
+        title: "No such page - Ichor"
+        about: "There is no page at this address."
+        menu: menu(all, "")
+        body: text_of("look/missing.html")?
+    }
+    let names = made.keys_view().to_vec()
+    for name in COPIED { names.push(name.clone()) }
+    made.insert("404.html", from_root(filled(frame, missing), names))
 
     std.sys.Fs.make_dir_all("$OUT/fonts") catch {
         std.sys.IoError { kind, .. } => fail Problem.Problem { why: "cannot make $OUT: $kind" }

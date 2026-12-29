@@ -32,6 +32,7 @@ pre { margin: 0; overflow-x: auto; }
 pre, .wide { scrollbar-width: thin; }
 a { color: var(--blood-text); text-decoration-thickness: 1px; text-underline-offset: 0.25em; }
 a:hover { color: var(--ink); }
+::selection { background: var(--blood); color: #fff; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
 h1, h2, h3 { font-weight: 700; line-height: 1.3; text-wrap: balance; }
 [hidden] { display: none !important; }
@@ -70,7 +71,8 @@ h1, h2, h3 { font-weight: 700; line-height: 1.3; text-wrap: balance; }
 .state em { color: var(--blood-text); font-style: normal; }
 .onward { display: flex; flex-wrap: wrap; gap: 0.5rem 1.8rem; margin: 1.4rem 0 0; }
 
-.choices { display: flex; gap: 1.4rem; margin-bottom: 0.9rem; }
+.whole { white-space: nowrap; }
+.choices { display: flex; flex-wrap: wrap; gap: 0.6rem 1.4rem; margin-bottom: 0.9rem; }
 .choices button { padding: 0.2rem 0 0; border: 0; background: none; color: var(--soft); cursor: pointer; }
 .choices button::after { content: ""; display: block; height: 1px; margin-top: 0.3rem; background: #57534c; }
 .choices button:hover, .choices button[aria-selected="true"] { color: var(--ink); }
@@ -79,7 +81,7 @@ h1, h2, h3 { font-weight: 700; line-height: 1.3; text-wrap: balance; }
 .tabs .choices + div, .tabs[data-on] > div { margin-top: 0; }
 
 /* The session looks as it does in a terminal */
-.session { min-height: 37rem; padding: 1.4rem clamp(1rem, 2vw, 1.7rem) 1.8rem; background: var(--raised); font-size: 0.875rem; line-height: 1.65; }
+.session { align-self: stretch; padding: 1.4rem clamp(1rem, 2vw, 1.7rem) 1.8rem; background: var(--raised); font-size: 0.875rem; line-height: 1.65; }
 .session p { margin: 0; }
 .session .quiet, .session .answer, .session .card-end { color: var(--soft); }
 .session .task { font-weight: 700; }
@@ -103,10 +105,10 @@ h1, h2, h3 { font-weight: 700; line-height: 1.3; text-wrap: balance; }
 
 /* What a part is about stands to its left */
 .part { display: grid; grid-template-columns: 17rem minmax(0, 1fr); gap: 1.5rem clamp(2rem, 5vw, 5rem); padding: 0 var(--edge) clamp(4rem, 8vw, 6.5rem); }
-.part h2 { margin: 0 0 0.7rem; font-size: 1.125rem; letter-spacing: 0.05em; text-transform: uppercase; }
+.part h2 { margin: 0 0 0.7rem; font-size: 1.25rem; }
 .label p { margin: 0 0 1rem; color: var(--soft); }
 .limits { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2rem clamp(1.5rem, 3vw, 3rem); }
-.limits h3 { margin: 0 0 0.7rem; color: var(--blood-text); font-size: 1rem; }
+.limits h3 { margin: 0 0 0.7rem; font-size: 1rem; }
 .limits ul { margin: 0; padding: 0; list-style: none; }
 .limits li { padding: 0.55rem 0; border-top: 1px solid var(--line); }
 .rows { margin: 0; }
@@ -114,14 +116,19 @@ h1, h2, h3 { font-weight: 700; line-height: 1.3; text-wrap: balance; }
 .rows dt { font-weight: 700; }
 .rows dd { max-width: 40rem; margin: 0; color: var(--soft); }
 
-/* Pages to read */
-.reading { display: grid; grid-template-columns: minmax(0, 47rem) minmax(12rem, 16rem); justify-content: space-between; gap: 0 clamp(2rem, 6vw, 6rem); padding: clamp(1.5rem, 4vw, 3rem) var(--edge) 6rem; }
+/* Pages to read. The contents stand where the first page says what a part is about. */
+.reading { display: grid; grid-template-columns: 17rem minmax(0, 47rem); gap: 0 clamp(2rem, 5vw, 5rem); padding: clamp(1.5rem, 4vw, 3rem) var(--edge) 6rem; }
 .reading h1 { margin: 0 0 1.4rem; font-size: clamp(1.75rem, 3.4vw, 2.4rem); }
-.contents { position: sticky; top: 2rem; grid-column: 2; grid-row: 1 / 3; align-self: start; font-size: 0.875rem; }
+.reading h1, .text { grid-column: 2; }
+.contents { position: sticky; top: 2rem; grid-column: 1; grid-row: 1 / 3; align-self: start; max-height: calc(100vh - 4rem); overflow-y: auto; font-size: 0.875rem; }
 .contents p { margin: 0 0 0.5rem; font-weight: 700; }
 .contents ul { margin: 0; padding: 0; list-style: none; }
 .contents a { display: block; padding: 0.3rem 0; color: var(--soft); line-height: 1.45; text-decoration: none; }
-.contents a:hover { color: var(--ink); }
+.contents .below { padding-left: 2ch; }
+.contents a:hover, .contents a[aria-current] { color: var(--ink); }
+
+.missing { padding: clamp(2rem, 8vw, 7rem) var(--edge) 8rem; }
+.missing h1 { margin: 0 0 1rem; font-size: clamp(1.75rem, 3.4vw, 2.4rem); }
 
 .text h2 { margin: 3.2rem 0 1rem; font-size: 1.25rem; }
 .text h3 { margin: 2.2rem 0 0.8rem; font-size: 1rem; }
@@ -129,11 +136,12 @@ h1, h2, h3 { font-weight: 700; line-height: 1.3; text-wrap: balance; }
 .text ul, .text ol { padding-left: 1.6rem; }
 .text li { margin-bottom: 0.4rem; }
 .text li::marker { color: var(--blood-text); }
-.text :not(pre) > code { padding: 0.12em 0.35em; background: #22201d; overflow-wrap: anywhere; }
+/* Whole on one line where it fits: a broken `--yes` reads as something else */
+.text :not(pre) > code { display: inline-block; max-width: 100%; padding: 0 0.35em; background: #22201d; line-height: 1.5; overflow-wrap: break-word; }
 .text pre { margin: 0 0 1.4rem; padding: 1.1rem 1.3rem; background: var(--raised); }
 .block { display: flex; align-items: flex-start; margin: 0 0 1.4rem; background: var(--raised); }
 .block pre { flex: 1; min-width: 0; margin: 0; }
-.tabs pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.text pre, .tabs pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .copy { margin: 0.75rem 0.6rem 0 0; padding: 0.3rem 0.6rem; border: 0; background: none; color: var(--soft); font-size: 0.875rem; cursor: pointer; }
 .copy:hover { color: var(--ink); }
 .wide { margin: 0 0 1.6rem; overflow-x: auto; }
@@ -148,7 +156,8 @@ td:first-child { min-width: 10rem; }
 
 @media (max-width: 64rem) {
   .first, .part, .reading { grid-template-columns: minmax(0, 1fr); }
-  .contents { position: static; grid-column: 1; grid-row: auto; margin-bottom: 2rem; }
+  .reading h1, .text { grid-column: 1; }
+  .contents { position: static; grid-row: auto; max-height: none; margin-bottom: 2rem; }
   .contents ul { columns: 2; column-gap: 1.5rem; }
   .contents li { break-inside: avoid; }
   .label p { max-width: 40rem; }

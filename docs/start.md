@@ -93,7 +93,7 @@ ichor setup
 
 You can also write the file yourself:
 
-```text
+```ini
 ICHOR_ENDPOINT=https://api.example.com/v1
 ICHOR_API_KEY=your-key
 ```
