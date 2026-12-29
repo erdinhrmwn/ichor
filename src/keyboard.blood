@@ -27,16 +27,15 @@ pub fn Keyboard.open() -> Keyboard
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty }
     fails { std.sys.IoError }
 {
-    let opened = try std.sys.Fs.open(keyboard_file(), .Read)
-    if opened is .Err(problem) { say("\n[debug open ${problem.kind} ${problem.path}]\n") }
-    let file = move opened?
+    // Windows lets only one who may also write change how a console behaves.
+    let how = if std.os.target() is .Windows { std.sys.OpenHow.ReadWrite } else { .Read }
+    let file = std.sys.Fs.open(keyboard_file(), how)?
     match try std.sys.Tty.raw_mode(file) {
         .Ok(before) => {
             say(REPORT_ALL)
             Keyboard { file: move file, before }
         }
         .Err(problem) => {
-            say("\n[debug raw ${problem.kind} ${problem.path}]\n")
             std.sys.Fs.close(move file) ?? ()
             fail problem
         }
