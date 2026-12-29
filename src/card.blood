@@ -1,0 +1,185 @@
+/// Cards: something to look at, with a line on its left side and a title above. And code in colours.
+///
+/// The right side stays open, so that long lines need no space there. Nothing is cut off: what is asked for
+/// has to be seen as a whole.
+namespace ichor
+
+/// Unchanged lines that are shown around a change.
+priv const AROUND: u64 = 3
+/// Of the output of a command so many lines are shown, the last ones.
+priv const LAST_LINES: u64 = 6
+
+/// The line above a card.
+priv fn card_top(theme: Theme, title: str, about: str) -> str {
+    let (quiet, plain) = (theme.quiet.clone(), theme.plain.clone())
+    "$quiet╭─$plain ${theme.accent}$title$plain  ${theme.strong}${visible(about)}$plain\n"
+}
+
+/// What is in a card, in rows of this width. The rows may have looks in them.
+priv fn card_body(theme: Theme, rows: Vec<str>, width: u64) -> str {
+    let out = ""
+    let room = std.num.max(width, 12) - 2
+    for row in rows {
+        for part in broken(row, room) { out.push("${theme.quiet}│${theme.plain} $part${theme.plain}\n") }
+    }
+    out
+}
+
+/// The line below a card, with how it ended.
+priv fn card_end(theme: Theme, about: str) -> str {
+    "${theme.quiet}╰─${if about.is_empty() { "" } else { " ${visible(about)}" }}${theme.plain}\n"
+}
+
+/// Breaks a row that is too wide. What gives it a look takes no room, and goes on in the next part.
+priv fn broken(row: str, width: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let part = ""
+    let look = ""
+    let used: u64 = 0
+    let at: u64 = 0
+    while at < row.len() {
+        if row[at..].starts_with("\x1b[") {
+            let end = (row.find_from("m", at) ?? row.len() - 1) + 1
+            look = row[at..end].clone()
+            part.push(look)
+            at = end
+            continue
+        }
+        let end = std.text.next_grapheme(row, at)
+        let wide = std.text.grapheme_width(row[at..end])
+        if used + wide > width {
+            out.push(part)
+            part = look.clone()
+            used = 0
+        }
+        part.push(row[at..end])
+        used += wide
+        at = end
+    }
+    out.push(part)
+    out
+}
+
+/// A command, before it is run.
+priv fn command_card(theme: Theme, command: str, internet: bool, width: u64) -> str {
+    let lexer = syntax.start("sh")
+    let rows = [ tinted(theme, mut lexer, visible(line)) for line in command.lines() ]
+    let out = card_top(theme, "run", if internet { "with internet" } else { "" })
+    out.push(card_body(theme, rows, width))
+    if internet {
+        let warning = "${theme.accent}It can fetch from the internet, and send there.${theme.plain}"
+        out.push(card_body(theme, [warning], width))
+    }
+    "\n$out${card_end(theme, "")}"
+}
+
+/// A server that a project wants to have started.
+priv fn server_card(theme: Theme, name: str, line: str, width: u64) -> str {
+    let words = "This project starts it. It is not in the sandbox, and can do what you can."
+    let warning = "${theme.accent}$words${theme.plain}"
+    let body = card_body(theme, [visible(line), warning], width)
+    "\n${card_top(theme, "start", "$name, a server for tools")}$body${card_end(theme, "")}"
+}
+
+/// A tool of a server, with what it would be given.
+priv fn outer_card(theme: Theme, server: str, tool: str, arguments: str, width: u64) -> str {
+    let lexer = syntax.start("json")
+    let given = std.json.format_pretty(arguments) ?? arguments
+    let rows = [ tinted(theme, mut lexer, visible(line)) for line in given.lines() ]
+    "\n${card_top(theme, "use", "$tool of $server")}${card_body(theme, rows, width)}${card_end(theme, "")}"
+}
+
+/// Commands that would run after every change.
+priv fn checks_card(theme: Theme, commands: Vec<str>, width: u64) -> str {
+    let top = card_top(theme, "check", "after changes in this project")
+    "$top${card_body(theme, commands, width)}${card_end(theme, "")}"
+}
+
+/// A check that was run: one line when it passed, and its last lines when it did not.
+priv fn checked_line(theme: Theme, command: str, is_passed: bool, time: str) -> str {
+    let (look, sign) = if is_passed { (theme.added.clone(), "✓") } else { (theme.removed.clone(), "✗") }
+    "$look$sign${theme.plain} ${visible(command)}${theme.quiet}$time${theme.plain}\n"
+}
+
+/// How a command ended, with its last lines.
+priv fn output_card(theme: Theme, output: str, end: str, width: u64) -> str {
+    let lines = output.trim().lines()
+    let first = lines.len() - std.num.min(lines.len(), LAST_LINES)
+    let rows: Vec<str> = []
+    if first > 0 { rows.push("${theme.quiet}($first lines above)") }
+    for line in lines[first..] {
+        if !line.is_empty() { rows.push("${theme.quiet}${fitting(line, std.num.max(width, 12) - 2)}") }
+    }
+    "${card_body(theme, rows, width)}${card_end(theme, end)}"
+}
+
+/// A change to a file: the lines that differ, with some around them.
+priv fn change_card(theme: Theme, change: Change, folder: str, width: u64) -> str {
+    let before = change.before.clone() ?? ""
+    let edits = diff.diff_lines(std.bytes.of_str(before), std.bytes.of_str(change.after))
+    let old = before.lines()
+    let new = change.after.lines()
+    let language = language_of(change.path)
+
+    let rows: Vec<str> = []
+    for hunk in diff.group_hunks(edits, AROUND) {
+        if !rows.is_empty() { rows.push("${theme.quiet}    ⋯") }
+        let lexer = syntax.start(language)
+        for edit in hunk.edits {
+            match edit.op {
+                .Delete => for i in edit.a_start..edit.a_start + edit.a_len {
+                    rows.push("${theme.removed}${numbered(i)} - ${visible(old[i])}")
+                }
+                .Insert => for i in edit.b_start..edit.b_start + edit.b_len {
+                    let code = tinted(theme, mut lexer, visible(new[i]))
+                    rows.push("${theme.added}${numbered(i)} + ${theme.plain}$code")
+                }
+                .Equal => for i in edit.b_start..edit.b_start + edit.b_len {
+                    let code = tinted(theme, mut lexer, visible(new[i]))
+                    rows.push("${theme.quiet}${numbered(i)}   ${theme.plain}$code")
+                }
+            }
+        }
+    }
+    let count = diff.stats(edits)
+    let path = change.path.clone()
+    let name = if is_below(folder, path) { path[folder.len() + 1..].clone() } else { path }
+    let title = if change.before.is_some() { "change" } else { "new" }
+    let sum = "+${count.added} -${count.deleted}"
+    "\n${card_top(theme, title, name)}${card_body(theme, rows, width)}${card_end(theme, sum)}"
+}
+
+priv fn numbered(index: u64) -> str {
+    let number = ""
+    std.text.push_pad_start(mut number, "${index + 1}", 4, std.text.Char(' '))
+    number
+}
+
+/// What a file is written in, by the end of its name.
+priv fn language_of(path: str) -> str {
+    let name = std.path.file_name(path) ?? path
+    let dot = name.rfind(".") ?? 0
+    if dot == 0 { "" } else { name[dot + 1..].clone() }
+}
+
+/// A line of code in colours.
+priv fn tinted(theme: Theme, mut lexer: syntax.Lexer, line: str) -> str {
+    let spans: Vec<syntax.Span> = []
+    syntax.lex_line(mut lexer, line, mut spans)
+    let out = ""
+    let at: u64 = 0
+    for span in spans {
+        if span.start > at { out.push(line[at..span.start]) }
+        match span.tone {
+            .Keyword | .Constant => out.push(theme.keyword)
+            .StringLit | .Number => out.push(theme.literal)
+            .Comment => out.push(theme.quiet)
+            .Function | .Type => out.push(theme.code)
+            _ => {}
+        }
+        out.push(line[span.start..span.end])
+        out.push(theme.plain)
+        at = span.end
+    }
+    "$out${line[at..]}"
+}

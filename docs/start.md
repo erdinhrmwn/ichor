@@ -1,0 +1,89 @@
+# Get started
+
+Ichor runs on macOS 15 or later, on a Mac with an Apple chip. You also need a server that is compatible with OpenAI.
+
+## Install it
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.sh | sh
+```
+
+That puts one program, `ichor`, into `~/.local/bin`. If your shell does not look there yet, the script shows you the line to add to `~/.zshrc`. It changes none of your files itself.
+
+You can [read the script](https://github.com/erdinhrmwn/ichor/blob/main/install.sh) before you run it. To install to another folder, name it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.sh | ICHOR_BIN="$HOME/bin" sh
+```
+
+To update, run the first command again. To remove Ichor, delete `~/.local/bin/ichor`. Your settings and conversations are in `~/.config/ichor`.
+
+### Build it yourself
+
+With [Blood](https://github.com/anomalyco/blood) 0.0.26, in the folder of the source code:
+
+```bash
+blood build --release ichor.main -o ichor
+```
+
+## Tell it where your model is
+
+Start `ichor` in the folder of a project. The first time, it asks for two things: the address of your server, and the key for it.
+
+```text
+server  https://api.example.com/v1
+key     •••••••••••••••••••••••• 51 characters
+works   the server has 12 models
+```
+
+Paste the key and press Return. It is not shown, and Ichor tries it before it keeps it. The key goes into the macOS keychain, and the address into `~/.config/ichor/server.json`.
+
+To change them later:
+
+```bash
+ichor setup
+```
+
+A server on your own computer, such as `http://localhost:11434/v1`, needs no key. Every other server has to use `https`.
+
+### In scripts and on build machines
+
+Where nobody can answer, set the two in the environment. They count before what you entered:
+
+```bash
+export ICHOR_ENDPOINT="https://api.example.com/v1"
+export ICHOR_API_KEY="..."
+```
+
+## Give it a task
+
+Start Ichor in the folder of a project, and say what you want:
+
+```bash
+cd ~/code/shop
+ichor
+```
+
+Then it lists the models of your server and asks which one to use. Choose with the arrow keys and Return, or type part of a name to narrow the list. The model has to support tool calling.
+
+You can also pass the task along and leave out the conversation:
+
+```bash
+ichor "The test for prices fails. Find out why and fix it."
+```
+
+Try a small task first, in a project that you have committed. Then `/diff` shows you what changed, and `/undo` takes it back.
+
+## If something goes wrong
+
+| Message | What to do |
+|---|---|
+| `command not found: ichor` | Install it again. The script tells you what is missing from your `PATH` |
+| `no server is set up` | Run `ichor setup` |
+| `there is no key for ...` | Run `ichor setup`, and enter the key of this server |
+| `has to begin with https://` | Use `https`, or a server on this computer |
+| `the server said no (401)` | The key is wrong, or belongs to another server |
+| `the server cannot be reached` | Check the address and your connection. The rest of the line says what happened |
+| `start it in the folder of a project` | Ichor does not work in your home folder or in `/` |
+
+Next: [everyday use](use.md), and [what Ichor protects you from](safety.md).

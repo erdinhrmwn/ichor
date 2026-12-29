@@ -1,0 +1,428 @@
+namespace ichor
+
+/// Says one thing after the other, in place of a server. The turn follows from the conversation.
+pub layer Model.Script(move answers: Vec<Message>): Model {
+    fn complete(request: Request) -> Reply {
+        let turn: u64 = 0
+        for message in request.messages {
+            if message.role == .Assistant { turn += 1 }
+        }
+        Reply { message: answers[turn].clone(), usage: Usage { prompt_tokens: 100, completion_tokens: 10 } }
+    }
+    fn offers() -> Vec<Offer> { [Offer { name: "a-model" }] }
+}
+
+/// Takes on a task, and works on it until its end.
+pub fn Session.work(mut s: Session, task: str) -> Ending
+    needs { Model, Person, Stop, Outer, Helpers, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
+    fails { ModelError }
+{
+    s.begin(task)
+    loop () {
+        if s.step()? is .Some(ending) { return ending }
+        continue()
+    }
+}
+
+/// A server whose tools say again what they are given.
+pub layer Outer.Script: Outer {
+    fn start(_plan: ServerPlan, _folder: str) -> Vec<OuterTool> { [] }
+    fn call(server: str, tool: str, arguments: str) -> str { "$server $tool $arguments" }
+}
+
+/// Agents that report their task again.
+pub layer Helpers.Script: Helpers {
+    fn ask(_asking: Session, tasks: Vec<str>) -> Vec<Report> {
+        let used = Usage { prompt_tokens: 5, completion_tokens: 5 }
+        [ Report { words: "looked at $task", used, steps: 1 } for task in tasks ]
+    }
+}
+
+/// Says yes to everything.
+pub layer Person.Willing: Person {
+    fn allow(_question: Question) -> Verdict { .Yes }
+    fn tell(_event: Event) {}
+}
+
+/// Stops the task when it is asked.
+priv layer Person.Stopping: Person {
+    fn allow(_question: Question) -> Verdict { .Stop }
+    fn tell(_event: Event) {}
+}
+
+pub layer Stop.Never: Stop {
+    fn is_asked() -> bool { false }
+    fn forget() {}
+}
+
+priv layer Stop.Always: Stop {
+    fn is_asked() -> bool { true }
+    fn forget() {}
+}
+
+priv fn calls(name: str, arguments: str) -> Message {
+    let function = FunctionCall { name: name.clone(), arguments: arguments.clone() }
+    let call = ToolCall { id: "call_$name", function }
+    Message { role: .Assistant, tool_calls: .Some([call].to_vec()) }
+}
+
+priv fn says(words: str) -> Message { Message.new(.Assistant, words) }
+
+/// What the last tool answered.
+priv fn last_answer(s: Session) -> str {
+    let words = ""
+    for message in s.messages {
+        if message.role == .Tool { words = message.words() }
+    }
+    words
+}
+
+priv fn session() -> Session { Session.new("/project", "a-model", ALL_TOOLS) }
+
+test "a task is worked on until the assistant has nothing more to do" {
+    let script = [
+        calls("read_file", "{\"path\":\"sum.txt\"}")
+        calls("edit_file", "{\"path\":\"sum.txt\",\"old\":\"1 + 1 = 3\",\"new\":\"1 + 1 = 2\"}")
+        says("It was a wrong sum.")
+    ]
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Model.Script(script.to_vec()),
+        Person.Willing,
+    } {
+        std.sys.Fs.make_dir_all("/project")?
+        std.sys.write_text("/project/sum.txt", "1 + 1 = 3\n")?
+        let s = session()
+        assert s.work("Correct the sum")? == .Answered("It was a wrong sum.")
+        assert std.sys.Fs.read_text("/project/sum.txt")? == "1 + 1 = 2\n"
+        assert s.used.total() == 330
+    }
+}
+
+test "nothing changes when nobody allows it" {
+    let write = calls("write_file", "{\"path\":\"new.txt\",\"text\":\"hello\"}")
+    let script = [write, says("I may not.")]
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Model.Script(script.to_vec()),
+        Person.Absent,
+    } {
+        std.sys.Fs.make_dir_all("/project")?
+        let s = session()
+        let _ = s.work("Write a file")?
+        assert last_answer(s) == "error: the person said no to this change"
+        assert !std.sys.Fs.exists("/project/new.txt")?
+    }
+}
+
+test "a file is read before it is changed" {
+    let edit = calls("edit_file", "{\"path\":\"a.txt\",\"old\":\"one\",\"new\":\"two\"}")
+    let script = [edit, says("Oh.")]
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Model.Script(script.to_vec()),
+        Person.Willing,
+    } {
+        std.sys.Fs.make_dir_all("/project")?
+        std.sys.write_text("/project/a.txt", "one")?
+        let s = session()
+        let _ = s.work("Change it")?
+        assert last_answer(s) == "error: read the file first"
+        assert std.sys.Fs.read_text("/project/a.txt")? == "one"
+    }
+}
+
+test "a session has only the tools that it was given" {
+    let script = [calls("run", "{\"command\":\"true\"}"), calls("no_such_tool", "{}"), says("Well.")]
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Model.Script(script.to_vec()),
+        Person.Willing,
+    } {
+        std.sys.Fs.make_dir_all("/project")?
+        let s = Session.new("/project", "a-model", [.ReadFile])
+        let _ = s.work("Run something")?
+        assert s.messages[3].words() == "error: this session may not use run"
+        assert last_answer(s) == "error: there is no tool no_such_tool"
+    }
+}
+
+test "what the assistant writes for a tool can be anything" {
+    let script = [
+        calls("read_file", "not json")
+        calls("read_file", "{\"path\":7}")
+        calls("list_files", "")
+        says("Ok.")
+    ]
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Model.Script(script.to_vec()),
+        Person.Willing,
+    } {
+        std.sys.Fs.make_dir_all("/project")?
+        let s = session()
+        let _ = s.work("Go")?
+        assert s.messages[3].words().starts_with("error: the arguments do not fit")
+        assert s.messages[5].words().starts_with("error: the arguments do not fit")
+        assert last_answer(s) == "(no files)"
+    }
+}
+
+test "a session stops at its limits" {
+    let script = Vec.filled<Message>(20, calls("list_files", "{}"))
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Model.Script(move script),
+        Person.Willing,
+    } {
+        std.sys.Fs.make_dir_all("/project")?
+        let s = session()
+        s.limits.turns = 3
+        assert s.work("Go on for ever")? == .OutOfTurns
+        s.limits.tokens = s.used.total()
+        assert s.work("Go on")? == .OutOfTokens
+    }
+}
+
+/// Two calls at once, of which the first one needs a yes.
+priv fn two_calls() -> Message {
+    let first = calls("write_file", "{\"path\":\"new.txt\",\"text\":\"hello\"}").calls()
+    let second = calls("list_files", "{}").calls()
+    Message { role: .Assistant, tool_calls: .Some([first[0].clone(), second[0].clone()].to_vec()) }
+}
+
+/// Every call has its answer, or servers refuse the conversation from then on.
+priv fn all_are_answered(s: Session) -> bool {
+    s.messages.len() == 5 && s.messages[3].role == .Tool && s.messages[4].role == .Tool
+}
+
+test "a task that is stopped at a question ends there, with every call answered" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Model.Script([two_calls(), says("Never said.")].to_vec()),
+        Person.Stopping,
+    } {
+        std.sys.Fs.make_dir_all("/project")?
+        let s = session()
+        assert s.work("Write a file")? == .Stopped
+        assert all_are_answered(s) && last_answer(s) == "error: the person stopped the task"
+        assert !std.sys.Fs.exists("/project/new.txt")?
+    }
+}
+
+test "after Ctrl-C nothing more is done" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Always,
+        Outer.Script,
+        Helpers.Script,
+        Model.Script([two_calls(), says("Never said.")].to_vec()),
+        Person.Willing,
+    } {
+        std.sys.Fs.make_dir_all("/project")?
+        let s = session()
+        assert s.work("Write a file")? == .Stopped
+        assert all_are_answered(s) && !std.sys.Fs.exists("/project/new.txt")?
+    }
+}
+
+test "Ctrl-C is remembered until something new begins" {
+    provide { std.sys.Signals.Test } {
+        provide { Stop.AtCtrlC } {
+            assert !Stop.is_asked()
+            std.sys.Signals.Test.inject(.Int)
+            assert Stop.is_asked() && Stop.is_asked()
+            Stop.forget()
+            assert !Stop.is_asked()
+            std.sys.Signals.Test.inject(.Int)
+            Stop.forget()
+            assert !Stop.is_asked()
+        }
+    }
+}
+
+priv const EDIT: str = "{\"path\":\"sum.txt\",\"old\":\"3\",\"new\":\"2\"}"
+
+test "changes of the last task are taken back, but not what somebody did since" {
+    let script = [
+        calls("read_file", "{\"path\":\"sum.txt\"}")
+        calls("edit_file", EDIT)
+        calls("write_file", "{\"path\":\"new.txt\",\"text\":\"a\"}")
+        calls("write_file", "{\"path\":\"new.txt\",\"text\":\"b\"}")
+        calls("write_file", "{\"path\":\"mine.txt\",\"text\":\"c\"}")
+        says("Done.")
+        says("Nothing to do.")
+    ]
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Model.Script(script.to_vec()),
+        Person.Willing,
+    } {
+        std.sys.Fs.make_dir_all("/project")?
+        std.sys.write_text("/project/sum.txt", "1 + 1 = 3\n")?
+        let s = session()
+        let _ = s.work("Change things")?
+        let _ = s.work("And now?")?
+        std.sys.write_text("/project/mine.txt", "changed by hand")?
+
+        let later = session()
+        later.resume(s.record())
+        let undone = later.undo()
+        assert undone.len() == 3 && undone[0].path == "sum.txt" && undone[0].problem.is_none()
+        assert undone[2].path == "mine.txt" && undone[2].problem == .Some("it was changed since")
+        assert std.sys.Fs.read_text("/project/sum.txt")? == "1 + 1 = 3\n"
+        assert !std.sys.Fs.exists("/project/new.txt")?
+        assert std.sys.Fs.read_text("/project/mine.txt")? == "changed by hand"
+        assert later.undo().is_empty()
+
+        // The model gets to know, together with what the person says next.
+        later.begin("Go on")
+        let last = later.messages[later.messages.len() - 1].words()
+        assert last.contains("sum.txt, new.txt") && last.ends_with("Go on")
+    }
+}
+
+/// Refuses conversations of more than a few messages, and sums up when asked.
+priv layer Model.Small(move most: u64): Model {
+    fn complete(request: Request) -> Reply fails { ModelError } {
+        let last = request.messages[request.messages.len() - 1]
+        if last.words().ends_with(SUM_UP) { return Reply { message: says("So far so good.") } }
+        if request.messages.len() > most { fail .Refused { status: 400, why: "maximum context length" } }
+        let is_first = last.words() == "Look around"
+        Reply { message: if is_first { calls("list_files", "{}") } else { says("Done.") } }
+    }
+    fn offers() -> Vec<Offer> { [] }
+}
+
+test "a conversation that is too long is summed up, and the task goes on" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Model.Small(4),
+        Person.Willing,
+    } {
+        std.sys.Fs.make_dir_all("/project")?
+        let s = session()
+        assert s.work("Hello")? == .Answered("Done.")
+        assert s.work("Look around")? == .Answered("Done.")
+        // Instructions, the summary with its question, the task again, and its answer.
+        assert s.messages.len() == 5 && s.messages[2].words() == "So far so good."
+        assert s.messages[3].words() == "Go on with this task:\n\nLook around"
+    }
+}
+
+test "a refusal that a summary does not help is told" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Model.Small(1),
+        Person.Willing,
+    } {
+        let s = session()
+        assert (try s.work("Hello")).err() is .Some(.Refused { .. })
+    }
+}
+
+test "a conversation is summed up before the known limit of its model" {
+    let s = session()
+    s.use_model(Offer { name: "m", room: 1000 })
+    for i in 0..4 { s.messages.push(says("$i")) }
+    assert !s.is_crowded()
+    s.context = 800
+    s.counted = s.messages.len()
+    assert s.is_crowded() && s.in_context() == 800
+    let long = shortened([says("start"), Message { role: .Tool, content: .Some(HELP) }])
+    assert long[1].words().len() < HELP.len() && long[0].words() == "start"
+}
+
+test "a session that only plans changes and runs nothing, and learns when that is over" {
+    let script = [two_calls(), says("My plan."), two_calls(), says("Done.")]
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Model.Script(script.to_vec()),
+        Person.Willing,
+    } {
+        std.sys.Fs.make_dir_all("/project")?
+        let s = session()
+        s.mode = Mode.Ask.next().next()
+        assert s.mode == .Plan && s.mode.next() == .Ask
+        let _ = s.work("Make a file")?
+        assert s.messages[1].words().contains("Only plan now")
+        assert s.messages[3].words() == "error: $PLANS_ONLY" && s.messages[4].words() == "(no files)"
+        assert !std.sys.Fs.exists("/project/new.txt")?
+
+        s.mode = .Edit
+        let _ = s.work(CARRY_OUT)?
+        assert s.messages[6].words() == "$CARRY_OUT\n\n$PLAN_IS_OVER"
+        assert std.sys.Fs.exists("/project/new.txt")?
+        s.begin("More")
+        assert s.messages[s.messages.len() - 1].words() == "More"
+    }
+}

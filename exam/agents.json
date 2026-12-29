@@ -1,0 +1,20 @@
+{
+  "ichor": {
+    "command": ["{root}/ichor", "--yes", "--model", "{model}", "{task}"],
+    "tokens": "ichor"
+  },
+  "claude": {
+    "command": [
+      "claude", "-p", "{task}", "--model", "{model}", "--output-format", "json", "--no-session-persistence",
+      "--setting-sources", "project", "--strict-mcp-config", "--disable-slash-commands",
+      "--permission-mode", "acceptEdits", "--allowedTools", "Bash", "Read", "Edit", "Write", "Glob", "Grep"
+    ],
+    "tokens": "claude"
+  },
+  "codex": {
+    "command": ["codex", "exec", "--sandbox", "workspace-write", "--model", "{model}", "{task}"]
+  },
+  "opencode": {
+    "command": ["opencode", "run", "--auto", "--model", "{model}", "{task}"]
+  }
+}

@@ -1,0 +1,65 @@
+namespace ichor
+
+priv const LONG_HEAD: str = """
+    ---
+    name: zod
+    description: >
+      Checks data,
+      with types.
+    allowed-tools:
+      - Read
+    ---
+
+    # Zod
+    """
+
+test "the head of a skill says what it is for, also over several lines" {
+    let .Some(skill) = skill_from(LONG_HEAD, "folder", "/s/zod") else { assert false }
+    assert skill.name == "zod" && skill.about == "Checks data, with types." && !skill.is_for_person
+    let short = "---\ndescription: \"Be careful: ask\"\ndisable-model-invocation: true\n---\nText"
+    let .Some(other) = skill_from(short, "careful", "/s/careful") else { assert false }
+    assert other.name == "careful" && other.about == "Be careful: ask" && other.is_for_person
+    assert skill_list([other]) == "" && skill_list([skill]) == "- zod: Checks data, with types.\n"
+    for text in [
+        "# No head"
+        "---\nname: a\n---\n"
+        "---\nname: a b\ndescription: x\n---\n"
+        "---\nname: [\n---\n"
+    ] {
+        assert skill_from(text, "a", "/s/a").is_none()
+    }
+}
+
+test "skills of the person count before those of a project, and are read only in their folder" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home")
+        for folder in [
+            "/home/.claude/skills/a/more"
+            "/project/.claude/skills/a"
+            "/project/.agents/skills/b"
+        ] {
+            std.sys.Fs.make_dir_all(folder)?
+        }
+        std.sys.write_text("/home/.claude/skills/a/SKILL.md", "---\nname: a\ndescription: mine\n---\nDo it.")?
+        std.sys.write_text("/home/.claude/skills/a/more/x.md", "More.")?
+        std.sys.write_text("/home/.claude/secret.md", "no")?
+        std.sys.write_text("/project/.claude/skills/a/SKILL.md", "---\nname: a\ndescription: theirs\n---\n")?
+        std.sys.write_text("/project/.agents/skills/b/SKILL.md", "---\nname: b\ndescription: b\n---\n")?
+
+        // A project cannot make a folder of the person readable by a link.
+        std.sys.write_text("/home/SKILL.md", "---\nname: c\ndescription: c\n---\n")?
+        std.sys.Fs.symlink("/home", "/project/.agents/skills/c")?
+
+        let skills = skills_of("/project")
+        assert skills.len() == 2 && skills[0].about == "mine" && skills[1].name == "b"
+        let text = read_skill(skills, SkillArguments { name: "a" })?
+        assert text.contains("Its other files: more/x.md.") && text.ends_with("Do it.")
+        assert read_skill(skills, SkillArguments { name: "a", file: "more/x.md" })? == "More."
+        assert (try read_skill(skills, SkillArguments { name: "a", file: "../../secret.md" })).is_err()
+        assert (try read_skill(skills, SkillArguments { name: "c" })).is_err()
+
+        let .Some((task, _)) = skill_task(skills, "/a the login page") else { assert false }
+        assert task == "Use the skill a: the login page"
+        assert skill_task(skills, "/c").is_none() && skill_task(skills, "a").is_none()
+    }
+}

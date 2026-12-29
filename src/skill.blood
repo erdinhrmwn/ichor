@@ -1,0 +1,124 @@
+/// Skills: folders with a `SKILL.md` that tells an agent how to do something well. Other agents use the same
+/// ones.
+namespace ichor
+
+/// Of what a skill says about itself, so much is told to the model from the beginning.
+priv const SHORT_ABOUT: u64 = 200
+priv const MOST_SKILLS: u64 = 100
+priv const MOST_SKILL_FILES: u64 = 100
+
+/// Something that an agent can read up on.
+pub struct Skill {
+    pub name: str
+    pub about: str
+    /// Its folder, as a full path without links in it.
+    pub folder: str
+    /// The model does not get to know it: only the person uses it.
+    pub is_for_person: bool
+}
+
+@derive(std.Json)
+priv struct SkillArguments { name: str, file: str = "SKILL.md" }
+
+/// The skills of the person, and then those of the project. The first one of a name counts, so that no
+/// project can take the place of a skill of the person.
+priv fn skills_of(project: str) -> Vec<Skill> needs { std.sys.Fs, std.sys.Env } {
+    let home = home()
+    let out: Vec<Skill> = []
+    for place in ["$home/.config/ichor/skills", "$home/.agents/skills", "$home/.claude/skills"] {
+        for skill in skills_in(place, "") { add_skill(mut out, skill) }
+    }
+    for place in ["$project/.agents/skills", "$project/.claude/skills"] {
+        for skill in skills_in(place, project) { add_skill(mut out, skill) }
+    }
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+priv fn add_skill(mut all: Vec<Skill>, skill: Skill) {
+    if all.len() < MOST_SKILLS && !all.any({ one => one.name == skill.name }) { all.push(skill.clone()) }
+}
+
+/// The skills in a folder. Those of a project may not lead out of it by a link.
+priv fn skills_in(place: str, project: str) -> Vec<Skill> needs { std.sys.Fs } {
+    let out: Vec<Skill> = []
+    for entry in std.sys.Fs.list(place) ?? [] {
+        let folder = (try std.sys.Fs.resolve("$place/${entry.name}")).ok() ?? ""
+        if folder.is_empty() || !project.is_empty() && !is_below(project, folder) { continue }
+        let text = (try text_of("$folder/SKILL.md")).ok() ?? ""
+        if skill_from(text, entry.name, folder) is .Some(skill) { out.push(skill) }
+    }
+    out
+}
+
+/// What the head of a `SKILL.md` says. Nothing when there is no head, or no word about what it is for.
+priv fn skill_from(text: str, folder_name: str, folder: str) -> Option<Skill> {
+    if !text.starts_with("---\n") { return .None }
+    let end = (try text.find_from("\n---", 3)).ok() ?? 0
+    if end == 0 { return .None }
+    let head = (try yaml.parse(text[4..end + 1])).ok()
+    let .Some(all) = head else { return .None }
+    let .Some(root) = all.root_id() else { return .None }
+
+    let name = said(all, root, "name")
+    if name.is_empty() { name = folder_name.clone() }
+    let about = said(all, root, "description").replace("\n", " ").trim()
+    if about.is_empty() || !is_plain_name(name) { return .None }
+    let is_for_person = said(all, root, "disable-model-invocation") == "true"
+    .Some(Skill { name, about: visible(about), folder: folder.clone(), is_for_person })
+}
+
+priv fn said(all: yaml.Doc, root: yaml.NodeId, key: str) -> str {
+    let .Some(at) = all.get(root, key) else { return "" }
+    (all.as_str(at) ?? "").trim()
+}
+
+/// Letters, digits, and what may stand between them.
+priv fn is_plain_name(name: str) -> bool {
+    for i in 0..name.len() {
+        let byte = name.byte(i)
+        if !std.text.is_ascii_alnum(byte) && byte != '-' && byte != '_' && byte != ':' { return false }
+    }
+    !name.is_empty() && name.len() <= 64
+}
+
+/// What the model is told about the skills that there are.
+priv fn skill_list(skills: Vec<Skill>) -> str {
+    let out = ""
+    for skill in skills {
+        if !skill.is_for_person { out.push("- ${skill.name}: ${start_of(skill.about, SHORT_ABOUT)}\n") }
+    }
+    out
+}
+
+/// A file of a skill. With the main one comes a list of the others.
+priv fn read_skill(skills: Vec<Skill>, given: SkillArguments) -> str
+    needs { std.sys.Fs }
+    fails { ToolError }
+{
+    for skill in skills {
+        if skill.name != given.name { continue }
+        let text = start_of(text_of(place(skill.folder, given.file)?)?, BYTES_AT_ONCE)
+        if given.file != "SKILL.md" { return text }
+
+        let files: Vec<str> = []
+        add_from_folder(mut files, skill.folder, skill.folder)
+        let others = [ file.clone() for file in files if file != "SKILL.md" && !is_secret(file) ]
+        let shown = others.slice(0, std.num.min(others.len(), MOST_SKILL_FILES))
+        let list = if shown.is_empty() { "" } else { " Its other files: ${std.text.join(shown, ", ")}." }
+        return "This skill is in ${skill.folder}.$list\n\n$text"
+    }
+    fail ToolError { why: "there is no skill ${given.name}" }
+}
+
+/// What the person asks for with `/name` and maybe more words: the task, and the skill for it.
+priv fn skill_task(skills: Vec<Skill>, line: str) -> Option<(str, str)> needs { std.sys.Fs } {
+    if !line.starts_with("/") { return .None }
+    let end = (try line.find(" ")).ok() ?? line.len()
+    let name = line[1..end].clone()
+    let words = line[end..].trim()
+    let given = SkillArguments { name: name.clone() }
+    let text = read_skill(skills, given) catch { ToolError { .. } => return .None }
+    let task = if words.is_empty() { "Use the skill $name." } else { "Use the skill $name: $words" }
+    .Some((task, text))
+}

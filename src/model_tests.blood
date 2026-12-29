@@ -1,0 +1,101 @@
+namespace ichor
+
+priv fn problem(url: str, key: str) -> Option<SettingError> { (try Server.new(url, key)).err() }
+
+test "the key only travels encrypted, or stays on this computer" {
+    assert problem("https://api.example.com/v1", "k") is .None
+    assert problem("http://localhost:1234/v1", "") is .None
+    assert problem("", "k") == .Some(.Missing("ICHOR_ENDPOINT"))
+    assert problem("https://api.example.com/v1", "") == .Some(.Missing("ICHOR_API_KEY"))
+    let unsafe_urls = [
+        "http://api.example.com/v1"
+        "http://localhost.example.com/v1"
+        "file:///etc/passwd"
+        "api.example.com"
+    ]
+    for url in unsafe_urls {
+        assert problem(url, "k") is .Some(.Wrong { .. })
+    }
+}
+
+test "settings cannot give curl orders of their own" {
+    assert problem("https://a.example/v1\noutput = \"/tmp/x\"", "k") is .Some(.Wrong { .. })
+    assert problem("https://a.example/v1", "k\nproxy = evil") is .Some(.Wrong { .. })
+    let server = Server.new("https://a.example/v1/", "a\"b\\c")?
+    let orders = orders_for(server, CHAT, "{\"a\":\"line\\nbreak\"}")
+    assert orders.contains("url = \"https://a.example/v1/chat/completions\"")
+    assert orders.contains("header = \"Authorization: Bearer a\\\"b\\\\c\"")
+    assert orders.contains("data-raw = \"{\\\"a\\\":\\\"line\\\\nbreak\\\"}\"")
+}
+
+test "a request says which tools there are" {
+    let messages: Vec<Message> = [Message.new(.User, "Hi")]
+    let request = Request { model: "m", messages, tools: [Tool.Run].to_vec() }
+    let body = std.json.Value.parse(body_of(request, true))?
+    assert body.get("stream_options")?.get("include_usage")?.as_bool() == .Some(true)
+    assert !body_of(request, false).contains("stream_options")
+    assert body.get("model")?.as_str() == .Some("m")
+    let function = body.get("tools")?.at(0)?.get("function")?
+    assert function.get("name")?.as_str() == .Some("run")
+    assert function.get("parameters")?.get("required")?.at(0)?.as_str() == .Some("command")
+}
+
+test "answers of servers are read, with what they leave out or add" {
+    let with_call = """
+        {"id":"x","choices":[{"index":0,"finish_reason":"tool_calls","message":{
+            "role":"assistant","content":null,"refusal":null,
+            "tool_calls":[{"id":"1","type":"function","function":{"name":"run","arguments":"{}"}}]
+        }}]}
+        """
+    let reply = reply_in(with_call)?
+    assert reply.message.calls().len() == 1 && reply.message.words() == ""
+
+    let with_words = """
+        {"choices":[{"message":{"role":"assistant","content":"Hi","tool_calls":null}}],"usage":null}
+        """
+    let plain = reply_in(with_words)?
+    assert plain.message.calls().is_empty() && plain.message.words() == "Hi"
+}
+
+test "a server that says no is quoted" {
+    let refused = (try body_in("{\"error\":{\"message\":\"no such model\"}}\n404")).err()
+    assert refused == .Some(.Refused { status: 404, why: "no such model" })
+    let busy = (try body_in("<html>busy</html>\n503")).err()
+    assert busy == .Some(.Refused { status: 503, why: "<html>busy</html>" })
+    assert body_in("hello\n200")? == "hello"
+    assert (try reply_in("hello")).err() is .Some(.Garbled(_))
+}
+
+test "the routes are found from what a person knows of a server" {
+    for url in [
+        "https://a.example"
+        "https://a.example/"
+        "https://a.example/v1"
+        "https://a.example/v1/"
+        "https://a.example/v1/chat/completions"
+    ] {
+        assert Server.new(url, "k")?.base == "https://a.example/v1"
+    }
+    assert host_of("https://a.example/api/v1") == "a.example"
+    assert host_of("http://localhost:1/v1") == "localhost:1"
+    assert Server.new("https://a.example/api/v1", "k")?.base == "https://a.example/api/v1"
+    assert Server.new("http://localhost:11434", "")?.base == "http://localhost:11434/v1"
+}
+
+test "the models of a server are listed by name, with what they can take" {
+    let offers = offers_in("""
+        {"object":"list","data":[
+            {"id":"b","object":"model","context_length":200000},
+            {"id":"a","max_model_len":"8192"},
+            {"id":"c","context_window":null,"max_input_tokens":1000}
+        ]}
+        """)?
+    let rooms = [ "${offer.name} ${offer.room}" for offer in offers ]
+    assert std.text.join(rooms, ", ") == "a 0, b 200000, c 1000"
+}
+
+test "servers say in different ways that a conversation is too long" {
+    assert is_too_long(.Refused { status: 400, why: "This model's maximum context length is 8192 tokens" })
+    assert is_too_long(.Refused { status: 413, why: "Prompt is too long" })
+    assert !is_too_long(.Refused { status: 400, why: "unknown field" }) && !is_too_long(.Stopped)
+}

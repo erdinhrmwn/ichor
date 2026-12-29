@@ -1,0 +1,78 @@
+namespace ichor
+
+priv fn is_refused(path: str) -> bool needs { std.sys.Fs } { (try place("/project", path)).is_err() }
+
+priv fn may_change(path: str) -> bool needs { std.sys.Fs } { (try place_to_change("/project", path)).is_ok() }
+
+test "tools stay in the project" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project/src")?
+        std.sys.Fs.make_dir_all("/projects-of-others")?
+        std.sys.write_text("/outside.txt", "secret")?
+        assert place("/project", "src/new.txt")? == "/project/src/new.txt"
+        assert place("/project", "./src/../a.txt")? == "/project/a.txt"
+        assert place("/project", "/project/a.txt")? == "/project/a.txt"
+        for path in ["", "..", "../outside.txt", "/outside.txt", "src/../../outside.txt"] {
+            assert is_refused(path)
+        }
+        for path in ["/projects-of-others/a", "/project/../outside.txt"] {
+            assert is_refused(path)
+        }
+    }
+}
+
+test "a link does not lead out of the project" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project")?
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.write_text("/outside/a.txt", "secret")?
+        std.sys.Fs.symlink("/outside", "/project/folder")?
+        std.sys.Fs.symlink("/outside/a.txt", "/project/file")?
+        std.sys.Fs.symlink("/outside/not-there-yet", "/project/dangling")?
+        for path in ["folder/a.txt", "folder/new.txt", "file", "dangling"] { assert is_refused(path) }
+    }
+}
+
+test "files with secrets are not for tools" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project")?
+        for path in [".env", ".ENV", ".env.local", "deploy/server.pem", ".npmrc", "keys/id_ed25519"] {
+            assert is_refused(path)
+        }
+        for path in [".env.example", "environment.txt", "keyboard.txt"] { assert !is_refused(path) }
+    }
+}
+
+test "what belongs to Git is not changed by hand" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project/.git/hooks")?
+        assert !may_change(".git/hooks/pre-commit") && !may_change(".GIT/config") && !may_change(".git")
+        assert may_change(".gitignore") && may_change("src/git/a.txt")
+    }
+}
+
+test "commands do not get the key" {
+    provide { std.sys.Env.Test } {
+        for name in ["ICHOR_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN"] { std.sys.Env.Test.set(name, "k") }
+        std.sys.Env.Test.set("LANG", "en")
+        let all = clean_environment()
+        assert all.len() == 1 && all[0] == "LANG=en"
+    }
+}
+
+test "what is shown cannot hide a command" {
+    assert visible("rm -rf ~\x1b[2K\x1b[1Gls") == "rm -rf ~�[2K�[1Gls"
+    assert visible("a\u{202E}b\r\n\tç") == "a�b�\n\tç"
+}
+
+test "a command has no internet unless that was allowed" {
+    let closed = sandbox_for("/project", "/home", false)
+    let open = sandbox_for("/project", "/home", true)
+    assert closed.contains("(deny network*)") && !open.contains("(deny network*)")
+    // What was fetched is kept for other projects too, so only a command that fetches may change it.
+    assert open.contains("/home/.bun/install/cache") && !closed.contains("/home/.bun/install/cache")
+    // Neither may start programs that are outside of the sandbox, or read keys.
+    for rules in [closed, open] {
+        assert rules.contains("(deny lsopen") && rules.contains("/home/.ssh")
+    }
+}

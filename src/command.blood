@@ -1,0 +1,145 @@
+/// What a person can ask of Ichor itself, with a slash before it.
+namespace ichor
+
+@derive(Copy, Eq, Show)
+pub enum Command {
+    Help
+    New
+    Resume
+    Compact
+    Model
+    Settings
+    Permissions
+    Servers
+    Status
+    Undo
+    Diff
+    Init
+    Exit
+}
+
+priv const COMMANDS: [Command; 13] = [
+    .Help, .New, .Resume, .Compact, .Model, .Settings, .Permissions, .Servers, .Status, .Undo, .Diff, .Init
+    .Exit
+]
+
+priv const KEYS: str = """
+    Left Right Home End      move, with Option by words
+    Up Down                  what you wrote before
+    /                        a command, or a skill by its name
+    @                        name a file of the project, which is read at once
+    Right or Return          take what is offered, while you wrote nothing
+    Shift-Tab                ask first, change files freely, or only plan
+    Option-Return            a new line
+    Option-Delete            delete a word
+    Ctrl-U Ctrl-K            delete to the start or the end of the line
+    Ctrl-C                   stop a task, throw the text away, or leave when there is none
+    """
+
+/// What Ichor asks its model for with `/init`.
+priv const INIT: str = """
+    Write a file AGENTS.md for this project, for agents that will work on it later. Look around first: how it
+    is built, run and tested, how it is set out, and which habits the code has. If the file is there already,
+    make it better and keep what is still true.
+
+    Keep it under 60 lines. Write only what you have seen, no advice that fits every project, and nothing that
+    a look at the folder tells as fast. The commands to build and test come first.
+    """
+
+pub fn Command.name(c: Command) -> str {
+    match c {
+        .Help => "/help"
+        .New => "/new"
+        .Resume => "/resume"
+        .Compact => "/compact"
+        .Model => "/model"
+        .Settings => "/settings"
+        .Permissions => "/permissions"
+        .Servers => "/mcp"
+        .Status => "/status"
+        .Undo => "/undo"
+        .Diff => "/diff"
+        .Init => "/init"
+        .Exit => "/exit"
+    }
+}
+
+pub fn Command.about(c: Command) -> str {
+    match c {
+        .Help => "what there is, and which keys"
+        .New => "begin a new conversation"
+        .Resume => "go on with an earlier conversation in this folder"
+        .Compact => "sum the conversation up, so that it takes fewer tokens"
+        .Model => "take another model"
+        .Settings => "what is shown while it works"
+        .Permissions => "what runs without asking in this project"
+        .Servers => "servers for tools, and what they offer"
+        .Status => "server, model, folder and tokens so far"
+        .Undo => "take back what the last task changed in files"
+        .Diff => "what is different from the last commit"
+        .Init => "write AGENTS.md, which tells agents about this project"
+        .Exit => "leave"
+    }
+}
+
+/// The command with this name, also under the names that other agents have for it.
+priv fn command_named(name: str) -> Option<Command> {
+    for command in COMMANDS {
+        if command.name() == name { return .Some(command) }
+    }
+    match name {
+        "/clear" => .Some(.New)
+        "/quit" | "exit" => .Some(.Exit)
+        _ => .None
+    }
+}
+
+/// What came of a slash.
+priv enum Slash {
+    Command(Command)
+    /// These words, which begin with a slash but name no command.
+    Text(str)
+    Nothing
+}
+
+/// Whether this is meant as a command. A path such as `/usr/bin` is not.
+priv fn looks_like_command(line: str) -> bool {
+    line.starts_with("/") && !line[1..].contains("/") && !line.contains(" ") && !line.contains("\n")
+}
+
+/// Lets the person choose a command or a skill, or go on writing when it is neither.
+priv fn choose_command(theme: Theme, keyboard: Keyboard, skills: Vec<Skill>) -> Slash
+    needs { std.sys.Stdio, std.sys.Tty }
+{
+    let names = [ command.name() for command in COMMANDS ]
+    let abouts = [ command.about() for command in COMMANDS ]
+    for skill in skills {
+        // A command counts before a skill of the same name.
+        let name = "/${skill.name}"
+        if command_named(name).is_some() { continue }
+        names.push(name)
+        abouts.push(skill.about.clone())
+    }
+    let menu = Menu.with_abouts(names, abouts)
+    menu.is_only_help = true
+    let hint = "a command or a skill: arrows and Enter, or type a part of the name"
+    match choose_at(keyboard, theme, "/", hint, mut menu) {
+        .Some(number) => if number < COMMANDS.len() {
+            .Command(COMMANDS[number])
+        } else {
+            // More words may follow, for what the skill is to be used.
+            .Text("${names[number]} ")
+        }
+        .None => if menu.part.is_empty() { .Nothing } else { .Text("/${menu.part}") }
+    }
+}
+
+priv fn help_text(theme: Theme) -> str {
+    let out = "\n"
+    for command in COMMANDS {
+        let name = ""
+        std.text.push_pad_end(mut name, command.name(), 14, std.text.Char(' '))
+        out.push("${theme.strong}$name${theme.plain}${theme.quiet}${command.about()}${theme.plain}\n")
+    }
+    "$out\n${theme.quiet}$KEYS${theme.plain}\n"
+}

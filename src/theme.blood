@@ -1,0 +1,75 @@
+/// How it looks: one red on whatever ground the terminal has.
+///
+/// Words keep the colour of the terminal, as nobody knows here whether its ground is dark or light.
+namespace ichor
+
+/// What to write before a piece of text so that it looks that way. `plain` ends it.
+pub struct Theme {
+    /// A name on a red ground.
+    pub label: str
+    /// Red words: headings, and where to type.
+    pub accent: str
+    /// What only matters to those who look for it.
+    pub quiet: str
+    pub strong: str
+    pub italic: str
+    /// Code between words.
+    pub code: str
+    /// Words of a programming language, and what stands in quotes.
+    pub keyword: str
+    pub literal: str
+    pub added: str
+    pub removed: str
+    pub plain: str
+}
+
+/// No colours at all, for files and other programs.
+pub fn Theme.none() -> Theme {
+    Theme {
+        label: ""
+        accent: ""
+        quiet: ""
+        strong: ""
+        italic: ""
+        code: ""
+        keyword: ""
+        literal: ""
+        added: ""
+        removed: ""
+        plain: ""
+    }
+}
+
+/// The sixteen colours that every terminal has.
+pub fn Theme.simple() -> Theme {
+    Theme {
+        label: "\x1b[1;97;41m"
+        accent: "\x1b[1;31m"
+        quiet: "\x1b[2m"
+        strong: "\x1b[1m"
+        italic: "\x1b[3m"
+        code: "\x1b[36m"
+        keyword: "\x1b[35m"
+        literal: "\x1b[33m"
+        added: "\x1b[32m"
+        removed: "\x1b[31m"
+        plain: "\x1b[0m"
+    }
+}
+
+/// The exact red #dc1f3a as a ground, and the brighter #f43250 for words, which are too thin for the first.
+pub fn Theme.full() -> Theme {
+    Theme {
+        label: "\x1b[1;38;2;255;255;255;48;2;220;31;58m"
+        accent: "\x1b[1;38;2;244;50;80m"
+        ..Theme.simple()
+    }
+}
+
+/// What fits the terminal, by what it says of itself. See https://no-color.org for `NO_COLOR`.
+priv fn theme_for(is_terminal: bool) -> Theme needs { std.sys.Env } {
+    let wants_none = std.sys.Env.var_non_empty("NO_COLOR").is_some() || setting("TERM") == "dumb"
+    if !is_terminal || wants_none { return Theme.none() }
+    let colours = setting("COLORTERM")
+    if colours == "truecolor" || colours == "24bit" { Theme.full() } else { Theme.simple() }
+}

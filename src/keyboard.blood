@@ -1,0 +1,401 @@
+/// The keyboard: which keys a terminal reports, and a line to write in.
+namespace ichor
+
+priv const ESC: u8 = 27
+priv const TAB_CODE: u64 = 9
+/// Pastes are marked as such, and Shift-Enter is told from Enter, by terminals that can do that.
+priv const REPORT_ALL: str = "\x1b[?2004h\x1b[>1u"
+priv const REPORT_AS_BEFORE: str = "\x1b[<u\x1b[?2004l"
+priv const END_OF_PASTE: str = "\x1b[201~"
+/// For a terminal that does not say how large it is.
+priv const USUAL_COLUMNS: u64 = 80
+priv const USUAL_ROWS: u64 = 24
+/// The sign before the text, and as much space before its other rows.
+priv const SIGN: str = "› "
+priv const SIGN_WIDTH: u64 = 2
+/// How terminals write down which other keys are held.
+priv const SHIFT: u64 = 1
+priv const ALT: u64 = 2
+priv const CTRL: u64 = 4
+priv const COMMAND: u64 = 8
+
+/// The keyboard while keys come one by one. It has to be closed, or the terminal stays that way.
+pub linear struct Keyboard { priv file: std.os.Fd, priv before: std.sys.TtyMode }
+
+/// Fails when there is no terminal. What was typed before nobody asked for, so it is thrown away.
+pub fn Keyboard.open() -> Keyboard
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty }
+    fails { std.sys.IoError }
+{
+    let file = std.sys.Fs.open("/dev/stdin", .Read)?
+    match try std.sys.Tty.raw_mode(file) {
+        .Ok(before) => {
+            say(REPORT_ALL)
+            Keyboard { file: move file, before }
+        }
+        .Err(problem) => {
+            std.sys.Fs.close(move file) ?? ()
+            fail problem
+        }
+    }
+}
+
+/// The terminal is as it was before.
+pub fn Keyboard.close(move k: Keyboard) needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty } {
+    say(REPORT_AS_BEFORE)
+    let Keyboard { file, before } = move k
+    std.sys.Tty.restore(file, before) ?? ()
+    std.sys.Fs.close(move file) ?? ()
+}
+
+/// Whether somebody is there who sees what is asked and can answer it.
+priv fn is_somebody_there() -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+}
+
+/// What a person can name while they write, and what stands below that.
+pub struct Around { pub folder: str, pub skills: Vec<Skill>, pub mode: Mode, pub status: str }
+
+/// Lets the person write, with all keys that a terminal has for that. The hint is what they may want to say.
+/// Nothing when they want to leave.
+priv fn read_answer(theme: Theme, past: Vec<str>, hint: str, mut around: Around) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Process, std.sys.Env }
+{
+    if !is_somebody_there() { return read_plain(theme) }
+    let keyboard = Keyboard.open() catch { std.sys.IoError { .. } => return read_plain(theme) }
+    let answer = write_line(theme, Editor.new(past, hint), keyboard, mut around)
+    Keyboard.close(move keyboard)
+    answer
+}
+
+priv fn write_line(theme: Theme, move editor: Editor, keyboard: Keyboard, mut around: Around) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Process, std.sys.Env }
+{
+    let spot = Spot {}
+    loop () {
+        spot = draw(theme, editor, keyboard, around, spot.above)
+        let key = read_key() ?? .Leave
+        let is_empty = editor.text.is_empty()
+        // The commands are shown at once, in the place of the frame.
+        if is_empty && key == .Text("/") {
+            say("${up(spot.above)}\r\x1b[J")
+            spot.above = 0
+            match choose_command(theme, keyboard, around.skills) {
+                .Command(command) => {
+                    say("${theme.accent}$SIGN${theme.plain}${command.name()}\r\n")
+                    return .Some(command.name())
+                }
+                .Text(words) => editor.show(words)
+                .Nothing => {}
+            }
+            continue()
+        }
+        if key == .Enter && is_empty { editor.press(.Right) }
+        if key == .Enter || is_empty && (key == .Cancel || key == .Leave) {
+            say("${up(spot.above)}\r\x1b[J${as_said(theme, editor, keyboard)}")
+            return if key == .Enter { .Some(editor.text.trim()) } else { .None }
+        }
+        if key == .Text("@") && editor.begins_word() {
+            // The files are shown below the frame, which stays.
+            say("${down(spot.below)}\r\n")
+            let words = choose_file(theme, keyboard, around.folder)
+            say(up(1))
+            spot.above += spot.below
+            editor.press(.Text(words))
+            continue()
+        }
+        if key == .NextMode { around.mode = around.mode.next() }
+        if key == .ClearScreen {
+            say("\x1b[H\x1b[2J")
+            spot.above = 0
+        }
+        editor.press(key)
+        continue()
+    }
+}
+
+/// How many rows of the drawing are above the cursor, and how many below.
+@derive(Copy)
+priv struct Spot { above: u64 = 0, below: u64 = 0 }
+
+/// Draws the text in its frame over the last drawing, with the status below it.
+priv fn draw(theme: Theme, editor: Editor, keyboard: Keyboard, around: Around, above: u64) -> Spot
+    needs { std.sys.Stdio, std.sys.Tty }
+{
+    let (columns, height) = keyboard.size()
+    let width = std.num.max(columns, FRAME_WIDTH + 2) - FRAME_WIDTH
+    let d = editor.drawing(width)
+
+    // Of a text that is higher than the screen, the part around the cursor.
+    let most = std.num.max(height, FRAME_HEIGHT + 1) - FRAME_HEIGHT
+    let first: u64 = 0
+    if d.rows.len() > most {
+        let before = std.num.min(d.row, most / 2)
+        first = std.num.min(d.row - before, d.rows.len() - most)
+    }
+    let end = std.num.min(first + most, d.rows.len())
+
+    let line = "─".repeat(width + SIGN_WIDTH + 2)
+    let (quiet, plain) = (theme.quiet.clone(), theme.plain.clone())
+    let out = "${up(above)}\r\x1b[J$quiet╭$line╮$plain\r\n"
+    let look = if editor.text.is_empty() { quiet.clone() } else { "" }
+    for i in first..end {
+        let sign = if i == 0 { "${theme.accent}$SIGN$plain" } else { "  " }
+        let words = if editor.text.is_empty() { fitting(editor.hint, width) } else { d.rows[i].clone() }
+        let space = " ".repeat(width - std.num.min(width_of(words), width))
+        out.push("$quiet│$plain $sign$look$words$plain$space $quiet│$plain\r\n")
+    }
+    let mode = around.mode.words()
+    let room = width + SIGN_WIDTH - std.num.min(width_of(mode), width)
+    // What it does without asking has to be seen.
+    let loud = if around.mode == .Ask { quiet.clone() } else { theme.accent.clone() }
+    let below = "$loud${fitting(mode, width)}$plain$quiet${fitting("  ·  ${around.status}", room)}$plain"
+    out.push("$quiet╰$line╯$plain\r\n  $below")
+    let spot = Spot { above: d.row - first + 1, below: end - d.row + 1 }
+    out.push("${up(spot.below)}\r\x1b[${2 + SIGN_WIDTH + d.column}C")
+    say(out)
+    spot
+}
+
+/// Columns that the frame and the sign take, with one that stays free at the end. And its rows, with the
+/// status and one that stays free.
+priv const FRAME_WIDTH: u64 = 7
+priv const FRAME_HEIGHT: u64 = 4
+
+/// The text without its frame, as it stays on the screen.
+priv fn as_said(theme: Theme, editor: Editor, keyboard: Keyboard) -> str needs { std.sys.Tty } {
+    let (columns, _) = keyboard.size()
+    let d = editor.drawing(std.num.max(columns, SIGN_WIDTH + 3) - SIGN_WIDTH - 1)
+    let out = ""
+    for i in 0..d.rows.len() {
+        let sign = if i == 0 { "${theme.accent}$SIGN${theme.plain}" } else { "  " }
+        out.push("$sign${theme.strong}${d.rows[i]}${theme.plain}\r\n")
+    }
+    out
+}
+
+priv fn down(rows: u64) -> str { if rows == 0 { "" } else { "\x1b[${rows}B" } }
+
+/// Lets the person choose a file of the project, or go on writing when none fits.
+priv fn choose_file(theme: Theme, keyboard: Keyboard, folder: str) -> str
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Process, std.sys.Env }
+{
+    let files = files_below(folder, ".") catch { ToolError { .. } => return "@" }
+    let menu = Menu.with_search(files, "")
+    menu.is_only_help = true
+    match choose_at(keyboard, theme, "@", "a file: arrows and Enter, or type a part of its name", mut menu) {
+        .Some(number) => mention_of(files[number])
+        .None => if menu.part.is_empty() { "" } else { "@${menu.part}" }
+    }
+}
+
+priv fn up(rows: u64) -> str { if rows == 0 { "" } else { "\x1b[${rows}A" } }
+
+/// Columns and rows of the terminal.
+pub fn Keyboard.size(k: Keyboard) -> (u64, u64) needs { std.sys.Tty } {
+    let size = std.sys.Tty.winsize(k.file) catch {
+        std.sys.IoError { .. } => return (USUAL_COLUMNS, USUAL_ROWS)
+    }
+    let columns = size.cols.to_u64()
+    let rows = size.rows.to_u64()
+    (if columns == 0 { USUAL_COLUMNS } else { columns }, if rows == 0 { USUAL_ROWS } else { rows })
+}
+
+/// The next key, or nothing when the keyboard is gone.
+priv fn read_key() -> Option<Key> needs { std.sys.Stdio } {
+    let .Some(byte) = read_byte() else { return .None }
+    if byte == ESC { return read_escaped() }
+    if byte < 32 || byte == 127 { return .Some(control_key(byte.to_u64())) }
+
+    let bytes: Vec<u8> = [byte]
+    for _ in 1..length_of(byte) {
+        if read_byte() is .Some(next) { bytes.push(next) }
+    }
+    .Some(.Text(std.text.from_utf8_lossy(bytes)))
+}
+
+/// How many bytes a character has that begins with this one.
+priv fn length_of(first: u8) -> u64 {
+    if first >= 0xF0 { return 4 }
+    if first >= 0xE0 { return 3 }
+    if first >= 0xC0 { 2 } else { 1 }
+}
+
+priv fn read_byte() -> Option<u8> needs { std.sys.Stdio } {
+    let bytes = std.bytes.Bytes.new()
+    let count = std.sys.Stdio.read_in_max(mut bytes, 1) ?? 0
+    if count == 0 { .None } else { .Some(bytes.view_of()[0]) }
+}
+
+/// A key that is written with Ctrl, or one of the first ones that terminals had.
+priv fn control_key(code: u64) -> Key {
+    match code {
+        1 => .Home
+        2 => .Left
+        3 => .Cancel
+        4 => .Leave
+        5 => .End
+        6 => .Right
+        8 | 127 => .Backspace
+        10 => .NewLine
+        11 => .CutAfter
+        12 => .ClearScreen
+        13 => .Enter
+        14 => .Down
+        16 => .Up
+        21 => .CutBefore
+        23 => .WordBackspace
+        _ => .Other
+    }
+}
+
+/// A key with Option.
+priv fn option_key(code: u64) -> Key {
+    match code {
+        'b' => .WordLeft
+        'f' => .WordRight
+        'd' => .WordDelete
+        10 | 13 => .NewLine
+        8 | 127 => .WordBackspace
+        _ => .Other
+    }
+}
+
+/// What follows an escape character: a letter for Option, or the name of a key.
+priv fn read_escaped() -> Option<Key> needs { std.sys.Stdio } {
+    let .Some(byte) = read_byte() else { return .None }
+    if byte == '[' { return read_named() }
+    if byte == 'O' {
+        let .Some(name) = read_byte() else { return .None }
+        return .Some(arrow_key(name, 0))
+    }
+    // Option and an arrow, in some terminals.
+    if byte == ESC {
+        let .Some(key) = read_escaped() else { return .None }
+        return .Some(by_words(key))
+    }
+    .Some(option_key(byte.to_u64()))
+}
+
+/// A key with a name such as `1;3D`: numbers, and a letter at the end.
+priv fn read_named() -> Option<Key> needs { std.sys.Stdio } {
+    let numbers = ""
+    loop () {
+        let .Some(byte) = read_byte() else { return .None }
+        if byte >= 0x40 && byte <= 0x7E {
+            let given = numbers_in(numbers)
+            if byte == '~' && given[0] == 200 { return read_paste() }
+            return .Some(named_key(byte, given))
+        }
+        std.text.push_char(mut numbers, std.text.Char(byte.to_u32()))
+        continue()
+    }
+}
+
+/// The first three numbers. Those that are missing are 0.
+priv fn numbers_in(text: str) -> [u64; 3] {
+    let out: [u64; 3] = [0, 0, 0]
+    let parts = text.split(";")
+    for i in 0..std.num.min(parts.len(), 3) {
+        // Some terminals add more behind a colon.
+        out[i] = std.num.parse_u64(parts[i].split(":")[0]) ?? 0
+    }
+    out
+}
+
+priv fn named_key(name: u8, given: [u64; 3]) -> Key {
+    let held = std.num.max(given[1], 1) - 1
+    if name == 'u' { return key_with(given[0], held) }
+    if name == 'Z' { return .NextMode }
+    if name != '~' { return arrow_key(name, held) }
+    match given[0] {
+        1 | 7 => .Home
+        4 | 8 => .End
+        3 => if held & (ALT | CTRL) != 0 { .WordDelete } else { .Delete }
+        27 => key_with(given[2], held)
+        _ => .Other
+    }
+}
+
+/// A key by the number of its character, with what is held.
+priv fn key_with(code: u64, held: u64) -> Key {
+    if code == TAB_CODE && held & SHIFT != 0 { return .NextMode }
+    if code == 13 { return if held == 0 { .Enter } else { .NewLine } }
+    if code == 127 && held & COMMAND != 0 { return .CutBefore }
+    if held & CTRL != 0 && code >= 'a' && code <= 'z' { return control_key(code - 96) }
+    if held & (ALT | CTRL) != 0 { return option_key(code) }
+    if code == 127 { .Backspace } else { .Other }
+}
+
+priv fn arrow_key(name: u8, held: u64) -> Key {
+    let key: Key = match name {
+        'A' => .Up
+        'B' => .Down
+        'C' => .Right
+        'D' => .Left
+        'H' => .Home
+        'F' => .End
+        _ => .Other
+    }
+    if held & COMMAND != 0 {
+        if key == .Left { return .Home }
+        if key == .Right { return .End }
+    }
+    if held & (ALT | CTRL) != 0 { by_words(key) } else { key }
+}
+
+priv fn by_words(key: Key) -> Key {
+    match key {
+        .Left => .WordLeft
+        .Right => .WordRight
+        .Backspace => .WordBackspace
+        .Delete => .WordDelete
+        other => other.clone()
+    }
+}
+
+/// All that is pasted at once, so that a line break in it does not send it.
+priv fn read_paste() -> Option<Key> needs { std.sys.Stdio } {
+    let bytes = std.bytes.Bytes.new()
+    loop () {
+        let .Some(byte) = read_byte() else { return .None }
+        bytes.push_byte(byte)
+        if byte == '~' && ends_paste(bytes.view_of()) {
+            let text = std.text.from_utf8_lossy(bytes.view_of()[0..bytes.len() - END_OF_PASTE.len()])
+            return .Some(.Text(text.replace("\r\n", "\n").replace("\r", "\n")))
+        }
+        continue()
+    }
+}
+
+priv fn ends_paste(bytes: [u8]) -> bool {
+    let end = END_OF_PASTE.len()
+    if bytes.len() < end { return false }
+    for i in 0..end {
+        if bytes[bytes.len() - end + i] != END_OF_PASTE.byte(i) { return false }
+    }
+    true
+}
+
+/// A line from somewhere that is no keyboard, or nothing when it is at its end.
+priv fn read_plain(theme: Theme) -> Option<str> needs { std.sys.Stdio } {
+    say("${theme.accent}$SIGN${theme.plain}")
+    let .Some(line) = read_line_of(LONGEST_LINE) else { return .None }
+    .Some(line.trim())
+}
+
+/// All up to the end of the line, but no more than this.
+priv fn read_line_of(most: u64) -> Option<str> needs { std.sys.Stdio } {
+    let bytes = std.bytes.Bytes.new()
+    loop () {
+        let byte = read_byte()
+        if byte is .None && bytes.is_empty() { return .None }
+        if byte is .Some(next) && next != '\n' && bytes.len() < most {
+            bytes.push_byte(next)
+            continue()
+        }
+        return .Some(std.text.from_utf8_lossy(bytes.view_of()))
+    }
+}
+
+priv const LONGEST_LINE: u64 = 1_000_000

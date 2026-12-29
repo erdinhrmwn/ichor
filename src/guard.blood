@@ -1,0 +1,54 @@
+/// What an agent may touch. The program sees to it, whatever the model says.
+namespace ichor
+
+/// Names of files with secrets, which no tool shows or changes.
+priv const SECRETS: [str; 9] = [
+    ".env", ".netrc", ".npmrc", ".pypirc", "credentials", "credentials.json",
+    "id_rsa", "id_ed25519", "id_ecdsa"
+]
+priv const SECRET_ENDINGS: [str; 4] = [".pem", ".key", ".p12", ".keystore"]
+
+/// The whole path of a file in the folder of the session. `folder` has to be a full path without links in it.
+///
+/// Refuses what is outside, also by way of a link, and what holds secrets.
+priv fn place(folder: str, path: str) -> str needs { std.sys.Fs } fails { ToolError } {
+    if path.is_empty() { fail ToolError { why: "the path is empty" } }
+    let whole = std.path.normalize(if path.starts_with("/") { path.clone() } else { "$folder/$path" })
+    if !is_below(folder, whole) { fail ToolError { why: "$path is outside of the project" } }
+    if is_secret(whole) { fail ToolError { why: "$path may hold secrets, and is not for tools" } }
+
+    // What does not exist yet cannot be a link, but a folder above it can.
+    let known = whole.clone()
+    while !is_there(known) && known != folder { known = std.path.parent(known) ?? folder.clone() }
+    let real = std.sys.Fs.resolve(known) catch {
+        std.sys.IoError { .. } => fail ToolError { why: "$path cannot be looked up" }
+    }
+    if !is_below(folder, real) { fail ToolError { why: "$path leads outside of the project" } }
+    if is_secret(real) { fail ToolError { why: "$path leads to what may hold secrets" } }
+    whole
+}
+
+/// Like `place`, for something that is going to be changed.
+priv fn place_to_change(folder: str, path: str) -> str needs { std.sys.Fs } fails { ToolError } {
+    let whole = place(folder, path)?
+    // A hook in there would run with the next commit.
+    let small = std.text.lower(whole)
+    let is_git = small.ends_with("/.git") || small.contains("/.git/")
+    if is_git { fail ToolError { why: "$path belongs to Git, and is not changed by hand" } }
+    whole
+}
+
+/// Also for a link that leads nowhere: writing to it would make a file at its other end.
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } {
+    (std.sys.Fs.exists(path) ?? false) || (try std.sys.Fs.read_link(path)).is_ok()
+}
+
+priv fn is_below(folder: str, path: str) -> bool { path == folder || path.starts_with("$folder/") }
+
+/// Whether a file is likely to hold keys or passwords, by its name.
+priv fn is_secret(path: str) -> bool {
+    let name = std.text.lower(std.path.file_name(path) ?? "")
+    let is_example = name.ends_with(".example") || name.ends_with(".sample")
+    if name.starts_with(".env.") { return !is_example }
+    SECRETS.any({ secret => secret == name }) || SECRET_ENDINGS.any({ ending => name.ends_with(ending) })
+}

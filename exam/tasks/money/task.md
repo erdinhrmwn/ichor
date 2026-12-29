@@ -1,0 +1,1 @@
+`format(-5)` gives `0.-5` instead of `-0.05`. Repair that. And whatever `format` writes, `parse` has to read back as the same number, for every `i64`. `parse` takes an optional `-`, at least one digit, a point and exactly two digits, and gives `None` for anything else. It must never panic.

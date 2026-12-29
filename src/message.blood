@@ -1,0 +1,84 @@
+/// What goes to a model and comes back, in the format of "chat completions" that many providers share.
+namespace ichor
+
+/// Who says a message.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Role { System, User, Assistant, Tool }
+
+/// A part of the conversation.
+@derive(std.Json)
+pub struct Message {
+    pub role: Role
+    pub content: Option<str> = .None
+    /// What the assistant wants to have done.
+    @std.Json(omit_empty)
+    pub tool_calls: Option<Vec<ToolCall>> = .None
+    /// Which call this answers, for a message of a tool.
+    @std.Json(omit_empty)
+    pub tool_call_id: Option<str> = .None
+}
+
+/// The wish of the assistant to use a tool.
+@derive(std.Json)
+pub struct ToolCall {
+    pub id: str
+    @std.Json(rename: "type")
+    pub kind: str = "function"
+    pub function: FunctionCall
+}
+
+/// The name of a tool, and what it is given: JSON, written by the model and not to be trusted.
+@derive(std.Json)
+pub struct FunctionCall {
+    pub name: str
+    pub arguments: str
+}
+
+/// How many tokens were read and written.
+@derive(Copy, std.Json)
+pub struct Usage {
+    pub prompt_tokens: u64 = 0
+    pub completion_tokens: u64 = 0
+}
+
+/// What a model answers to a request.
+@derive(std.Json)
+pub struct Reply {
+    pub message: Message
+    pub usage: Usage = Usage {}
+}
+
+/// Everything that a model is given at once.
+pub struct Request {
+    pub model: str
+    pub messages: Vec<Message>
+    pub tools: Vec<Tool>
+    /// Tools of other programs.
+    pub outer: Vec<OuterTool> = []
+    /// Whether the person sees the answer as it comes.
+    pub is_told: bool = true
+}
+
+/// A message of plain words.
+pub fn Message.new(role: Role, text: str) -> Message { Message { role, content: .Some(text.clone()) } }
+
+/// The answer of a tool to a call.
+pub fn Message.answer(call: ToolCall, text: str) -> Message {
+    Message { role: .Tool, content: .Some(text.clone()), tool_call_id: .Some(call.id.clone()) }
+}
+
+/// The words of a message, or nothing when it only calls tools.
+pub fn Message.words(m: Message) -> str { m.content.clone() ?? "" }
+
+/// What the assistant wants to have done, in order.
+pub fn Message.calls(m: Message) -> Vec<ToolCall> { m.tool_calls.clone() ?? [] }
+
+/// All tokens together.
+pub fn Usage.total(u: Usage) -> u64 { u.prompt_tokens + u.completion_tokens }
+
+/// Adds what another request took.
+pub fn Usage.add(mut u: Usage, other: Usage) {
+    u.prompt_tokens += other.prompt_tokens
+    u.completion_tokens += other.completion_tokens
+}

@@ -1,0 +1,52 @@
+/// How much an agent may do without asking. The person changes it with Shift-Tab.
+namespace ichor
+
+@derive(Copy, Eq, Show)
+pub enum Mode {
+    /// Every change and every command is asked for.
+    Ask
+    /// Files are changed without asking. Commands still need a yes.
+    Edit
+    /// It only looks, and says what it would do.
+    Plan
+}
+
+/// What the model is told with a task in this mode.
+priv const ONLY_PLAN: str = """
+    (Only plan now: read and search as you need, but change nothing and run nothing. End with a plan: what is
+    to be done in which files, in which order, how it will be checked, and what is still open. The person
+    decides then.)
+    """
+priv const PLAN_IS_OVER: str = "(You may change files and run commands again.)"
+priv const CARRY_OUT: str = "Carry out the plan."
+
+pub fn Mode.next(m: Mode) -> Mode {
+    match m {
+        .Ask => .Edit
+        .Edit => .Plan
+        .Plan => .Ask
+    }
+}
+
+pub fn Mode.words(m: Mode) -> str {
+    match m {
+        .Ask => "asks first"
+        .Edit => "changes files freely"
+        .Plan => "only plans"
+    }
+}
+
+/// What the person wants with a plan: the mode in which it is carried out, or nothing to go on planning.
+priv fn ask_about_plan(theme: Theme) -> Option<Mode> needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty } {
+    if !is_somebody_there() { return .None }
+    let names = ["carry it out, and change files freely", "carry it out, and ask for each change", "not yet"]
+    let menu = Menu.with_letters(names, ["f", "a", "n"])
+    let hint = "arrows and Enter, or f, a, n"
+    let number = choose(theme, "plan?", hint, move menu) ?? 2
+    say("${noted(theme, "plan?", names[number])}\n")
+    match number {
+        0 => .Some(.Edit)
+        1 => .Some(.Ask)
+        _ => .None
+    }
+}

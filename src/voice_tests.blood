@@ -1,0 +1,12 @@
+namespace ichor
+
+test "waiting is told with its time, and how to stop it after a while" {
+    assert time_of(0) == "" && time_of(2) == "  2 s"
+    assert time_of(3) == "  3 s  Ctrl-C stops" && time_of(65) == "  1 min 5 s  Ctrl-C stops"
+}
+
+test "a gauge is never more than full" {
+    assert gauge(0, 100) == "░░░░░░░░░░ 0%"
+    assert gauge(50, 100) == "█████░░░░░ 50%"
+    assert gauge(300, 100).ends_with("█ 100%") && gauge(1, 0).ends_with("100%")
+}

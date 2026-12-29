@@ -1,0 +1,111 @@
+/// The tools of an agent: what the model is told about each, and what happens when it calls one.
+namespace ichor
+
+/// Something that an agent can do.
+@derive(Copy, Eq, Show)
+pub enum Tool { ReadFile, ListFiles, Search, EditFile, WriteFile, Run, ReadSkill, AskAgent }
+
+/// How far the effect of a tool goes.
+@derive(Copy, Eq, Show)
+pub enum Reach {
+    /// It only looks.
+    Looks
+    /// It changes files in the folder of the session.
+    Changes
+    /// It starts programs, which can do anything that the person can.
+    Starts
+}
+
+/// Why a tool did not do what it was asked. The model gets the words, and can try something else.
+pub struct ToolError { pub why: str }
+
+/// All tools.
+pub const ALL_TOOLS: [Tool; 8] = [
+    .ReadFile, .ListFiles, .Search, .EditFile, .WriteFile, .Run, .ReadSkill, .AskAgent
+]
+
+/// What `old` has to be like in an edit.
+priv const ABOUT_OLD: str =
+    "old has to be exactly as in the file, without line numbers, and be there once, unless all is true."
+
+/// What comes back from a command, and what it can reach.
+priv const ABOUT_RUN: str =
+    "Returns its output and its exit status. It has no internet unless internet is true."
+
+/// When an agent helps, and what it has to be told.
+priv const ABOUT_AGENT: str = """
+    Only its report comes back, so that this conversation stays short. It reads and searches, changes nothing,
+    and knows nothing of what was said here: write down all that it needs. Ask several at once, at most 4,
+    when their questions do not depend on each other. For one file or one search use the other tools.
+    """
+
+/// The name that the model uses.
+pub fn Tool.name(t: Tool) -> str {
+    match t {
+        .ReadFile => "read_file"
+        .ListFiles => "list_files"
+        .Search => "search"
+        .EditFile => "edit_file"
+        .WriteFile => "write_file"
+        .Run => "run"
+        .ReadSkill => "read_skill"
+        .AskAgent => "ask_agent"
+    }
+}
+
+/// How far its effect goes.
+pub fn Tool.reach(t: Tool) -> Reach {
+    match t {
+        .ReadFile | .ListFiles | .Search | .ReadSkill | .AskAgent => .Looks
+        .EditFile | .WriteFile => .Changes
+        .Run => .Starts
+    }
+}
+
+/// What the model is told that it does.
+pub fn Tool.about(t: Tool) -> str {
+    match t {
+        .ReadFile => "Read a text file. Lines are numbered. Long files come in parts: go on with from_line."
+        .ListFiles => "List files below a folder, without those that .gitignore names."
+        .Search => "Find lines that match a regular expression, in all files below a folder."
+        .EditFile => "Replace text in a file that was read before. $ABOUT_OLD"
+        .WriteFile => "Make a new file, or replace all of one that was read before."
+        .AskAgent => "Let an agent look something up in many files. $ABOUT_AGENT"
+        .ReadSkill => "Read how to do something well, before you do it. file names another file of the skill."
+        .Run => "Run a shell command in the folder of the project. $ABOUT_RUN"
+    }
+}
+
+/// The JSON Schema of what it is given.
+pub fn Tool.schema(t: Tool) -> str {
+    match t {
+        .ReadFile => object_of("path", "${text("path")},\"from_line\":{\"type\":\"integer\",\"minimum\":1}")
+        .ListFiles => object_of("", text("folder"))
+        .Search => object_of("pattern", "${text("pattern")},${text("folder")}")
+        .EditFile => object_of(
+            "path old new",
+            "${text("path")},${text("old")},${text("new")},\"all\":{\"type\":\"boolean\"}",
+        )
+        .WriteFile => object_of("path text", "${text("path")},${text("text")}")
+        .AskAgent => object_of("task", text("task"))
+        .ReadSkill => object_of("name", "${text("name")},${text("file")}")
+        .Run => object_of("command", "${text("command")},\"internet\":{\"type\":\"boolean\"}")
+    }
+}
+
+/// A property that is a text.
+priv fn text(name: str) -> str { "\"$name\":{\"type\":\"string\"}" }
+
+priv fn object_of(required: str, properties: str) -> str {
+    let names = [ "\"$name\"" for name in required.split(" ") if !name.is_empty() ]
+    let list = std.text.join(names, ",")
+    "{\"type\":\"object\",\"properties\":{$properties},\"required\":[$list],\"additionalProperties\":false}"
+}
+
+/// The tool with this name.
+priv fn tool_named(name: str) -> Option<Tool> {
+    for tool in ALL_TOOLS {
+        if tool.name() == name { return .Some(tool) }
+    }
+    .None
+}

@@ -1,0 +1,1 @@
+Add two options to `todo.py list`: `--json` writes the list as JSON, an array of objects with `id`, `text` and `done`, and `--open` leaves out what is done. Both work alone and together. What `list` writes without them must not change. Add a line about each to `README.md`.

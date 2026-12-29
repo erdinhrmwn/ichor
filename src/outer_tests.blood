@@ -1,0 +1,59 @@
+namespace ichor
+
+priv const SETTINGS: str = r#"{"mcpServers":{
+    "docs":{"command":"npx","args":["-y","docs server"],"env":{"KEY":"${DOCS_KEY}"}},
+    "far":{"type":"http","url":"https://a.example"}
+}}"#
+
+test "servers are found in the settings that other agents use too" {
+    let plans = plans_in(SETTINGS, true)
+    assert plans.len() == 1 && plans[0].name == "docs" && plans[0].is_from_project
+    // The key itself is not in what the person is asked.
+    assert plans[0].line() == r"KEY=${DOCS_KEY} npx -y 'docs server'"
+    assert plans_in("{damaged", false).is_empty() && plans_in("{}", false).is_empty()
+}
+
+test "names are filled in from the environment" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DOCS_KEY", "k")
+        assert filled_in(r"a ${DOCS_KEY} b ${NOT_THERE}.") == "a k b ."
+        assert filled_in(r"open ${DOCS_KEY") == r"open ${DOCS_KEY" && filled_in("plain") == "plain"
+    }
+}
+
+test "tools of servers get names that every server of models takes" {
+    let raw = r#"{"name":"find.docs","description":"Finds\u001b[2J","inputSchema":{"type":"object"}}"#
+    let .Some(tool) = outer_tool("my docs", std.json.Value.parse(raw)?) else { assert false }
+    assert tool.shown == "mcp__my_docs__find_docs" && tool.name == "find.docs"
+    assert tool.about == "Finds�[2J" && tool.schema == r#"{"type":"object"}"#
+}
+
+test "of an answer the texts count, and pictures are named" {
+    let raw = r#"{"content":[{"type":"text","text":"one"},{"type":"image","data":"x"}]}"#
+    assert words_in(std.json.Value.parse(raw)?) == "one\n(image, which is not shown)"
+    assert words_in(std.json.Value.parse("{}")?) == "(it said nothing)"
+}
+
+test "a tool of a server needs a yes, and is remembered for the project" {
+    let ask = calls("mcp__docs__find", "{\"q\":1}")
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Model.Script([ask.clone(), says("Found."), ask, says("Again.")].to_vec()),
+        Person.Absent,
+    } {
+        let s = session()
+        let (server, name, shown) = ("docs", "find", "mcp__docs__find")
+        s.outer = [OuterTool { server, name, shown, about: "", schema: "{}" }]
+        let _ = s.work("Find")?
+        assert last_answer(s) == "error: the person said no to this tool"
+        s.project.tools.push("docs/find")
+        let _ = s.work("Find again")?
+        assert last_answer(s) == "docs find {\"q\":1}"
+    }
+}

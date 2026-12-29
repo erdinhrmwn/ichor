@@ -1,0 +1,87 @@
+/// What a person has allowed for a project, for good. It is kept in their home folder and not in the project,
+/// so that no project can allow anything itself.
+namespace ichor
+
+@derive(std.Json)
+pub struct Project {
+    pub folder: str
+    /// Commands that are run without asking. None of them can use the internet.
+    pub commands: Vec<str> = []
+    /// Checks that are run after changes, and those that are not.
+    pub checks: Vec<str> = []
+    pub no_checks: Vec<str> = []
+    /// Servers for tools that this project may start, each as its whole line.
+    pub servers: Vec<str> = []
+    /// Tools of servers, such as `docs/search`.
+    pub tools: Vec<str> = []
+}
+
+/// What is known of a project. A file that is damaged or missing only means that the person is asked again.
+priv fn project_of(folder: str) -> Project needs { std.sys.Fs, std.sys.Env } {
+    let text = std.sys.Fs.read_text(project_file(folder)) ?? ""
+    let known = std.json.decode<Project>(text) ?? Project { folder: folder.clone() }
+    // Two folders can have the same name here.
+    if known.folder == folder { known } else { Project { folder: folder.clone() } }
+}
+
+pub fn Project.save(p: Project) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let file = project_file(p.folder)
+    std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
+    std.sys.write_text(file, std.json.encode_pretty(p))?
+}
+
+priv fn project_file(folder: str) -> str needs { std.sys.Env } {
+    "${home()}/.config/ichor/projects/${file_name_for(folder)}.json"
+}
+
+/// Whether a command may run without asking. A check may also get more words, such as the name of one test.
+pub fn Project.allows(p: Project, command: str) -> bool {
+    if p.commands.contains(command) || p.checks.contains(command) { return true }
+    is_simple(command) && p.checks.any({ check => command.starts_with("$check ") })
+}
+
+/// Whether a command is one program with plain words. What a shell would make more of needs a yes.
+priv fn is_simple(command: str) -> bool {
+    for i in 0..command.len() {
+        let byte = command.byte(i)
+        let is_plain = " ./_-:=@,+".contains(std.text.from_utf8_lossy([byte]))
+        if !is_plain && !std.text.is_ascii_alnum(byte) { return false }
+    }
+    true
+}
+
+/// Lets the person take back what they have allowed here.
+priv fn change_permissions(theme: Theme, mut project: Project)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty }
+{
+    loop () {
+        let names = project.commands.clone()
+        let abouts = [ "runs without asking" for _ in project.commands ]
+        for check in project.checks {
+            names.push(check.clone())
+            abouts.push("runs by itself after changes")
+        }
+        for server in project.servers {
+            names.push(server.clone())
+            abouts.push("a server that this project starts")
+        }
+        for tool in project.tools {
+            names.push(tool.clone())
+            abouts.push("a tool of a server, used without asking")
+        }
+        if names.is_empty() {
+            say(noted(theme, "allowed", "nothing without asking in this project"))
+            return
+        }
+        let hint = "Enter takes one back, Ctrl-C leaves"
+        let .Some(number) = choose(theme, "allowed", hint, Menu.with_abouts(names, abouts)) else { return }
+        let gone = names[number].clone()
+        project.commands = [ one.clone() for one in project.commands if one != gone ]
+        project.checks = [ one.clone() for one in project.checks if one != gone ]
+        project.servers = [ one.clone() for one in project.servers if one != gone ]
+        project.tools = [ one.clone() for one in project.tools if one != gone ]
+        project.save() ?? ()
+        say(noted(theme, "asks", gone))
+        continue()
+    }
+}

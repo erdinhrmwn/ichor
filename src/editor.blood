@@ -1,0 +1,211 @@
+/// A text that a person is writing: what the keys do to it, and how it looks. Nothing here needs a terminal.
+namespace ichor
+
+/// A text with a cursor, and the texts that were written before.
+pub struct Editor {
+    priv text: str = ""
+    /// Where the cursor stands, in bytes.
+    priv at: u64 = 0
+    priv past: Vec<str> = []
+    /// Which of the past texts is shown. After the last one comes the new text.
+    priv place: u64 = 0
+    /// The new text, while a past one is shown.
+    priv draft: str = ""
+    /// What is offered while there is no text.
+    priv hint: str = ""
+}
+
+/// What a key asks for.
+@derive(Eq, Show)
+pub enum Key {
+    Text(str)
+    Left
+    Right
+    WordLeft
+    WordRight
+    Up
+    Down
+    Home
+    End
+    NewLine
+    Backspace
+    Delete
+    WordBackspace
+    WordDelete
+    /// Deletes up to the start of the line.
+    CutBefore
+    /// Deletes up to the end of the line.
+    CutAfter
+    Enter
+    /// Ctrl-C: throws the text away, or leaves when there is none.
+    Cancel
+    /// Ctrl-D: like Delete, or leaves when there is no text.
+    Leave
+    ClearScreen
+    /// Shift-Tab: another mode.
+    NextMode
+    /// One that means nothing here.
+    Other
+}
+
+/// The rows of a text on the screen, and where the cursor is in them.
+pub struct Drawing { rows: Vec<str>, row: u64 = 0, column: u64 = 0 }
+
+priv const TAB: str = "    "
+
+/// Nothing written yet. The texts from before come back with Up, and the hint is taken with Right.
+pub fn Editor.new(past: Vec<str>, hint: str) -> Editor {
+    Editor { place: past.len(), past: past.clone(), hint: hint.clone() }
+}
+
+/// Whether an `@` that is written now begins the name of a file.
+pub fn Editor.begins_word(e: Editor) -> bool { begins_mention(e.text, e.at) }
+
+/// Does what a key asks for. Those that end the writing are not for here.
+pub fn Editor.press(mut e: Editor, key: Key) {
+    match key {
+        .Text(words) => e.insert(words)
+        .NewLine => e.insert("\n")
+        .Left => e.at = e.before(e.at)
+        .Right => if e.text.is_empty() { e.insert(e.hint) } else { e.at = e.after(e.at) }
+        .WordLeft => e.at = e.word_before()
+        .WordRight => e.at = e.word_after()
+        .Home => e.at = line_start(e.text, e.at)
+        .End => e.at = line_end(e.text, e.at)
+        .Up => e.go_up()
+        .Down => e.go_down()
+        .Backspace => e.cut(e.before(e.at), e.at)
+        .Delete | .Leave => e.cut(e.at, e.after(e.at))
+        .WordBackspace => e.cut(e.word_before(), e.at)
+        .WordDelete => e.cut(e.at, e.word_after())
+        .CutBefore => e.cut(line_start(e.text, e.at), e.at)
+        .CutAfter => e.cut(e.at, line_end(e.text, e.at))
+        .Cancel => e.show("")
+        .Enter | .ClearScreen | .NextMode | .Other => {}
+    }
+}
+
+priv fn Editor.insert(mut e: Editor, words: str) {
+    e.text = "${e.text[0..e.at]}$words${e.text[e.at..]}"
+    e.at += words.len()
+}
+
+priv fn Editor.cut(mut e: Editor, from: u64, to: u64) {
+    e.text = "${e.text[0..from]}${e.text[to..]}"
+    e.at = from
+}
+
+/// Another text in its place, with the cursor at its end.
+pub fn Editor.show(mut e: Editor, text: str) {
+    e.text = text.clone()
+    e.at = text.len()
+}
+
+/// The place one letter to the left. A letter may be made of several characters.
+priv fn Editor.before(e: Editor, at: u64) -> u64 {
+    if at == 0 { 0 } else { std.text.prev_grapheme(e.text, at) }
+}
+
+priv fn Editor.after(e: Editor, at: u64) -> u64 {
+    if at == e.text.len() { at } else { std.text.next_grapheme(e.text, at) }
+}
+
+/// Where the word starts that is left of the cursor.
+priv fn Editor.word_before(e: Editor) -> u64 {
+    let at = e.at
+    while at > 0 && !is_word(e.text[e.before(at)..at]) { at = e.before(at) }
+    while at > 0 && is_word(e.text[e.before(at)..at]) { at = e.before(at) }
+    at
+}
+
+/// Where the word ends that is right of the cursor.
+priv fn Editor.word_after(e: Editor) -> u64 {
+    let at = e.at
+    let end = e.text.len()
+    while at < end && !is_word(e.text[at..e.after(at)]) { at = e.after(at) }
+    while at < end && is_word(e.text[at..e.after(at)]) { at = e.after(at) }
+    at
+}
+
+priv fn is_word(letter: str) -> bool {
+    for c in letter.chars() { return c == '_' || std.text.is_alphanumeric(std.text.Char(c)) }
+    false
+}
+
+/// To the line above, or to the text before this one when there is none.
+priv fn Editor.go_up(mut e: Editor) {
+    let start = line_start(e.text, e.at)
+    if start > 0 {
+        e.go_to_line(line_start(e.text, start - 1), std.text.grapheme_count(e.text[start..e.at]))
+        return
+    }
+    if e.place == 0 { return }
+    if e.place == e.past.len() { e.draft = e.text.clone() }
+    e.place -= 1
+    e.show(e.past[e.place].clone())
+}
+
+/// To the line below, or to the text after this one when there is none.
+priv fn Editor.go_down(mut e: Editor) {
+    let end = line_end(e.text, e.at)
+    if end < e.text.len() {
+        let letters = std.text.grapheme_count(e.text[line_start(e.text, e.at)..e.at])
+        e.go_to_line(end + 1, letters)
+        return
+    }
+    if e.place == e.past.len() { return }
+    e.place += 1
+    e.show(if e.place == e.past.len() { e.draft.clone() } else { e.past[e.place].clone() })
+}
+
+/// So many letters into the line that starts here, or to its end when it is shorter.
+priv fn Editor.go_to_line(mut e: Editor, start: u64, letters: u64) {
+    let end = line_end(e.text, start)
+    let at = start
+    for _ in 0..letters {
+        if at < end { at = e.after(at) }
+    }
+    e.at = at
+}
+
+priv fn line_start(text: str, at: u64) -> u64 {
+    let start = at
+    while start > 0 && text.byte(start - 1) != '\n' { start -= 1 }
+    start
+}
+
+priv fn line_end(text: str, at: u64) -> u64 { text.find_from("\n", at) ?? text.len() }
+
+/// Breaks the text into rows of this width. The cursor may stand right behind a full row.
+pub fn Editor.drawing(e: Editor, width: u64) -> Drawing {
+    let d = Drawing { rows: [""] }
+    let used: u64 = 0
+    let at: u64 = 0
+    while at < e.text.len() {
+        if at == e.at {
+            d.row = d.rows.len() - 1
+            d.column = used
+        }
+        let next = e.after(at)
+        let letter: str = e.text[at..next]
+        at = next
+        if letter == "\n" {
+            d.rows.push("")
+            used = 0
+            continue
+        }
+        let shown = if letter == "\t" { TAB } else { visible(letter) }
+        let wide = if letter == "\t" { TAB.len() } else { std.text.grapheme_width(shown) }
+        if used + wide > width {
+            d.rows.push("")
+            used = 0
+        }
+        d.rows[d.rows.len() - 1].push(shown)
+        used += wide
+    }
+    if e.at == e.text.len() {
+        d.row = d.rows.len() - 1
+        d.column = used
+    }
+    d
+}

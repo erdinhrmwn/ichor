@@ -1,0 +1,134 @@
+/// The person at a terminal.
+namespace ichor
+
+/// So wide are the names of tools and of what is asked, so that what follows stands in a line.
+priv const MARGIN: u64 = 8
+
+/// For scripts: the person has said yes to all that stays in the project when they started it.
+pub layer Person.InScript(move theme: Theme): Person
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Env, std.sys.Clock }
+{
+    let voice: std.sync.Mutex<Voice> = new_voice(theme)
+
+    fn allow(question: Question) -> Verdict { answer_in_script(question) }
+    fn tell(event: Event) { std.sync.Mutex.with(voice) { mut v => v.tell(theme, event) } }
+}
+
+/// What can leave the project or the sandbox still gets a no, as nobody looks at it.
+priv fn answer_in_script(question: Question) -> Verdict {
+    match question {
+        .Change(_) | .Checks(_) => .Yes
+        .Start { internet, .. } => if internet { .No } else { .Yes }
+        .StartServer { .. } | .UseServer { .. } => .No
+    }
+}
+
+/// Shows everything on the terminal, and asks there. Without one, nothing is allowed.
+pub layer Person.AtTerminal(move theme: Theme, move folder: str): Person
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Env, std.sys.Clock }
+{
+    let voice: std.sync.Mutex<Voice> = new_voice(theme)
+
+    fn allow(question: Question) -> Verdict { ask_person(theme, folder, question) }
+    fn tell(event: Event) { std.sync.Mutex.with(voice) { mut v => v.tell(theme, event) } }
+}
+
+/// A word for the margin.
+priv fn short_name(tool: Tool) -> str {
+    match tool {
+        .ReadFile => "read"
+        .ListFiles => "list"
+        .Search => "search"
+        .EditFile | .WriteFile => "change"
+        .Run => "run"
+        .ReadSkill => "skill"
+        .AskAgent => "agent"
+    }
+}
+
+/// A line that says what is going on, without asking for attention.
+priv fn noted(theme: Theme, name: str, about: str) -> str {
+    "${theme.quiet}${in_margin(name)}${visible(about)}${theme.plain}\n"
+}
+
+priv fn in_margin(name: str) -> str {
+    let out = ""
+    std.text.push_pad_end(mut out, name, MARGIN, std.text.Char(' '))
+    out
+}
+
+priv fn ask_person(theme: Theme, folder: str, question: Question) -> Verdict
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty }
+{
+    let width = screen_width()
+    let once = Answers { names: ["yes"], letters: ["y"], verdicts: [Verdict.Yes] }
+    let (shown, answers) = match question {
+        .Change(change) => (
+            change_card(theme, change, folder, width),
+            once.or("always, for all changes in this session", "a", .YesFromNowOn),
+        )
+        .Start { command, internet } => {
+            let session = once.or("always, for this command in this session", "a", .YesFromNowOn)
+            // What can send something away is asked for in every session.
+            let all = if internet { session } else { session.or(IN_PROJECT, "p", .YesInProject) }
+            (command_card(theme, command, internet, width), all)
+        }
+        .StartServer { name, line } => (
+            server_card(theme, name, line, width),
+            once.or(IN_PROJECT, "p", .YesInProject),
+        )
+        .UseServer { server, tool, arguments } => {
+            let session = once.or("always, for this tool in this session", "a", .YesFromNowOn)
+            (outer_card(theme, server, tool, arguments, width), session.or(IN_PROJECT, "p", .YesInProject))
+        }
+        .Checks(commands) => (checks_card(theme, commands, width), once.or(IN_PROJECT, "p", .YesInProject))
+    }
+    say(shown)
+    if !is_somebody_there() {
+        say("Nobody is here to ask, so the answer is no.\n")
+        return .No
+    }
+    let is_check = question is .Checks(_)
+    let all = answers.or("no", "n", .No)
+    if is_check { all = all.or("never, in this project", "x", .NoInProject) }
+    let menu = Menu.with_letters(all.names, all.letters)
+    // This one runs outside of the sandbox, and may come from a project of somebody else.
+    if question is .StartServer { .. } { menu.mark_last() }
+    let hint = "arrows and Enter, or ${std.text.join(all.letters, ", ")}"
+    let .Some(number) = choose(theme, "allow?", hint, move menu) else { return .Stop }
+    say(noted(theme, "allow?", all.names[number]))
+    all.verdicts[number]
+}
+
+priv const IN_PROJECT: str = "always, in this project"
+
+/// Answers that a person can give, each with its letter and what it means.
+pub struct Answers { names: Vec<str>, letters: Vec<str>, verdicts: Vec<Verdict> }
+
+pub fn Answers.or(a: Answers, name: str, letter: str, verdict: Verdict) -> Answers {
+    let out = a.clone()
+    out.names.push(name.clone())
+    out.letters.push(letter.clone())
+    out.verdicts.push(verdict)
+    out
+}
+
+/// A line that has to be seen.
+priv fn noted_loud(theme: Theme, name: str, about: str) -> str {
+    "${theme.accent}${in_margin(name)}${theme.plain}${visible(about)}\n"
+}
+
+/// Without the characters that move the cursor, change colours or turn the direction of writing. With those,
+/// a command could look like another one.
+priv fn visible(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let is_control = c < 32 && c != '\n' && c != '\t' || c >= 127 && c < 160
+        let is_embedding = c >= 0x202A && c <= 0x202E || c >= 0x2066 && c <= 0x2069
+        let is_mark = c == 0x200E || c == 0x200F
+        if is_control || is_embedding || is_mark { out.push("�") } else { std.text.push_char(mut out, c) }
+    }
+    out
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) ?? () }

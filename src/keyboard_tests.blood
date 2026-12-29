@@ -1,0 +1,117 @@
+namespace ichor
+
+/// What stands there after these keys, with `|` for the cursor.
+priv fn after_keys(start: str, keys: [Key]) -> str {
+    let editor = Editor.new([], "")
+    editor.show(start)
+    for key in keys { editor.press(key) }
+    "${editor.text[0..editor.at]}|${editor.text[editor.at..]}"
+}
+
+/// The keys that a terminal means with these bytes.
+priv fn keys_in(bytes: str) -> Vec<Key> {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(bytes)
+        let keys: Vec<Key> = []
+        while read_key() is .Some(key) { keys.push(key) }
+        keys
+    }
+}
+
+test "the cursor goes by letters, words and lines" {
+    assert after_keys("abc", [.Left, .Text("x")]) == "abx|c"
+    assert after_keys("abc", [.Home, .Left, .Right]) == "a|bc"
+    assert after_keys("fix the_test now", [.WordLeft, .WordLeft]) == "fix |the_test now"
+    assert after_keys("fix it", [.Home, .WordRight, .WordRight, .WordRight]) == "fix it|"
+    assert after_keys("one\ntwo", [.Home]) == "one\n|two"
+    assert after_keys("one\nlonger", [.Up]) == "one|\nlonger"
+    assert after_keys("one\nlonger", [.Home, .Right, .Up, .Down]) == "one\nl|onger"
+}
+
+test "a letter of several characters is one letter" {
+    assert after_keys("é👨‍👩‍👧", [.Backspace]) == "é|"
+    assert after_keys("日本", [.Left]) == "日|本"
+}
+
+test "letters, words and lines are deleted" {
+    assert after_keys("abc", [.Home, .Delete]) == "|bc"
+    assert after_keys("", [.Backspace, .Delete, .WordBackspace, .CutAfter]) == "|"
+    assert after_keys("one two  ", [.WordBackspace]) == "one |"
+    assert after_keys("one two", [.Home, .WordDelete]) == "| two"
+    assert after_keys("a\nbcd", [.Left, .CutBefore]) == "a\n|d"
+    assert after_keys("a\nbcd", [.Up, .Home, .CutAfter]) == "|\nbcd"
+    assert after_keys("abc", [.Cancel]) == "|"
+}
+
+test "what was written before comes back, and the new text is kept" {
+    let editor = Editor.new(["first", "second"], "")
+    editor.press(.Text("new"))
+    for (key, text) in [
+        (Key.Up, "second"), (.Up, "first"), (.Up, "first")
+        (.Down, "second"), (.Down, "new"), (.Down, "new")
+    ] {
+        editor.press(key)
+        assert editor.text == text
+    }
+}
+
+test "long texts are broken into rows, with the cursor in the right one" {
+    let editor = Editor.new([], "")
+    editor.press(.Text("abcdef\n日本\t"))
+    let d = editor.drawing(4)
+    assert std.text.join(d.rows, "/") == "abcd/ef/日本/    "
+    assert d.row == 3 && d.column == 4
+    for _ in 0..5 { editor.press(.Left) }
+    let earlier = editor.drawing(4)
+    assert earlier.row == 1 && earlier.column == 1
+}
+
+test "the names of keys are understood, as different terminals write them" {
+    for (bytes, key) in [
+        ("\x1b[D", Key.Left), ("\x1bOC", .Right), ("\x02", .Left)
+        ("\x1b[H", .Home), ("\x1b[1~", .Home), ("\x01", .Home), ("\x1b[1;9D", .Home)
+        ("\x1b[Z", .NextMode), ("\x1b[9;2u", .NextMode)
+        ("\x1b[F", .End), ("\x1bOF", .End), ("\x1b[4~", .End), ("\x05", .End)
+        ("\x1bb", .WordLeft), ("\x1b[1;3D", .WordLeft), ("\x1b[1;5D", .WordLeft), ("\x1b\x1b[D", .WordLeft)
+        ("\x1bf", .WordRight), ("\x1b[1;3C", .WordRight)
+        ("\x7f", .Backspace), ("\x08", .Backspace), ("\x1b[3~", .Delete), ("\x04", .Leave)
+        ("\x17", .WordBackspace), ("\x1b\x7f", .WordBackspace), ("\x1b[127;3u", .WordBackspace)
+        ("\r", .Enter), ("\n", .NewLine), ("\x1b\r", .NewLine)
+        ("\x1b[13;2u", .NewLine), ("\x1b[27;2;13~", .NewLine)
+        ("\x03", .Cancel), ("\x1b[99;5u", .Cancel), ("\x1b[27u", .Other), ("\t", .Other), ("\x1b[15~", .Other)
+    ] {
+        let keys = keys_in("${bytes}é")
+        assert keys.len() == 2 && keys[0] == key && keys[1] == .Text("é")
+    }
+}
+
+test "a paste comes as one text, and its line breaks do not send it" {
+    let keys = keys_in("\x1b[200~one\r\ntwo\rthree\x1b[201~\r")
+    assert keys.len() == 2 && keys[0] == .Text("one\ntwo\nthree") && keys[1] == .Enter
+}
+
+test "what is offered is taken with Right, and only while there is no text" {
+    let editor = Editor.new([], "Run the tests")
+    editor.press(.Right)
+    assert editor.text == "Run the tests"
+    let other = Editor.new([], "Run the tests")
+    other.press(.Text("a"))
+    other.press(.Right)
+    assert other.text == "a"
+}
+
+test "files are named with an @ before them" {
+    let found = mentions_in("(@src/a.ts) and @\"my file.md\", @src/a.ts, me@home.example @b. @")
+    assert std.text.join(found, "|") == "src/a.ts|my file.md|b"
+    assert mention_of("my file.md") == "@\"my file.md\" " && mention_of("a") == "@a "
+}
+
+test "an answer offers something to say next, but never a command" {
+    assert next_in("Done.\n\n<next>Run the tests</next>") == "Run the tests"
+    assert next_in("Done.") == "" && next_in("<next>/exit</next>") == "" && next_in("<next>exit</next>") == ""
+    assert next_in("<next>one\ntwo</next>") == ""
+    assert bare_text("Done.\n\n<next>Run the tests</next>") == "Done.\n"
+    assert without_next("Done.\n\n<next>Run the tests</next>\n") == "Done."
+}
+
+priv fn bare_text(text: str) -> str { painted(Theme.none(), text, 80) }

@@ -1,0 +1,112 @@
+/// The one who works with the agent: who is asked before something happens, and told what does.
+namespace ichor
+
+/// Whom a session asks and tells.
+pub service Person {
+    /// Whether something may be done.
+    fn allow(question: Question) -> Verdict
+    /// Something happened.
+    fn tell(event: Event)
+}
+
+/// What needs a yes.
+pub enum Question {
+    /// Changing or making a file.
+    Change(Change)
+    /// Running a command, maybe one that can reach the internet.
+    Start { command: str, internet: bool }
+    /// Starting a server for tools that the project names.
+    StartServer { name: str, line: str }
+    /// Using a tool of a server.
+    UseServer { server: str, tool: str, arguments: str }
+    /// Running these after every change.
+    Checks(Vec<str>)
+}
+
+/// The answer to a question.
+@derive(Copy, Eq, Show)
+pub enum Verdict {
+    Yes
+    /// Also for every other file in this session, or for this same command.
+    YesFromNowOn
+    /// Also in later sessions in this project.
+    YesInProject
+    No
+    /// And not in later sessions in this project either.
+    NoInProject
+    /// Neither: the whole task has to stop.
+    Stop
+}
+
+/// What a person can have to wait for.
+@derive(Copy, Eq, Show)
+pub enum Work {
+    Thinking
+    /// The model writes what a tool is given, which can be all of a file.
+    Writing
+    SummingUp
+    Running
+    /// Agents look something up.
+    Helping
+    /// A server for tools is started, which may have to be fetched first.
+    Starting
+    /// The server is busy, and is asked again soon.
+    Busy
+    AskingForModels
+}
+
+pub fn Work.words(w: Work) -> str {
+    match w {
+        .Thinking => "thinking"
+        .Writing => "writing"
+        .SummingUp => "summing up"
+        .Running => "running"
+        .Helping => "agents look around"
+        .Starting => "starting the servers for tools"
+        .Busy => "the server is busy, asking again soon"
+        .AskingForModels => "asking for the models"
+    }
+}
+
+/// What a session tells while it works.
+pub enum Event {
+    /// Something begins that can take minutes.
+    Waits(Work)
+    /// A moment of that has passed.
+    Passes
+    /// It is over.
+    Goes
+    /// The next words of what the model thinks, from servers that send them.
+    Thinks(str)
+    /// The assistant begins to say something. It ends before anything else happens.
+    Begins
+    /// The next words, which may be a part of one.
+    Says(str)
+    Ends
+    /// The conversation got too long for the model, and is summed up.
+    SumsUp
+    /// It uses a tool.
+    Uses { tool: Tool, about: str }
+    /// A command has ended, after so many tenths of a second.
+    Ran { output: str, end: str, tenths: u64 }
+    /// A check has ended that was run after a change.
+    Checked { command: str, is_passed: bool, output: str, end: str, tenths: u64 }
+    /// All checks have ended.
+    AllChecked
+    /// Agents begin to look something up, each with its task.
+    HelpersBegin(Vec<str>)
+    /// What one of them looks at.
+    Looks(str)
+    /// One of them has reported.
+    Reported { steps: u64, tokens: u64 }
+    /// What became of a server for tools.
+    Served { name: str, about: str }
+    /// A tool could not do what it was asked.
+    Failed { tool: Tool, why: str }
+}
+
+/// Nobody is there: nothing is allowed, and nobody is told.
+pub layer Person.Absent: Person {
+    fn allow(_question: Question) -> Verdict { .No }
+    fn tell(_event: Event) {}
+}

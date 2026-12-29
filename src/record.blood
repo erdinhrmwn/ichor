@@ -1,0 +1,81 @@
+/// Conversations that are kept, so that a person can go on with them later. Only they can read the files.
+namespace ichor
+
+/// So many of the latest ones are offered.
+priv const OFFERED: u64 = 50
+/// File systems do not take longer names than about this.
+priv const LONGEST_NAME: u64 = 200
+priv const MINUTE: u64 = 60
+priv const HOUR: u64 = 3600
+priv const DAY: u64 = 86_400
+priv const NANOS: u64 = 1_000_000_000
+
+/// A conversation as it is kept.
+@derive(std.Json)
+pub struct Record {
+    /// Where it took place.
+    pub folder: str
+    /// How it began, in the words of the person.
+    pub title: str
+    pub messages: Vec<Message>
+    pub used: Usage
+    /// What was changed in files, by task, so that it can still be taken back.
+    pub tasks: Vec<Vec<Change>> = []
+}
+
+/// A record that was found, with its name: the time when it began.
+priv struct Kept { began: str, record: Record }
+
+/// A name for a conversation that begins now.
+priv fn name_for_now() -> str needs { std.sys.Clock } { "${std.time.wall_ns()}" }
+
+priv fn keep(began: str, record: Record) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let folder = records_folder(record.folder)
+    std.sys.Fs.make_dir_all(folder)?
+    // Written beside it first, so that a full disk does not cost what was kept before.
+    let file = "$folder/$began.json"
+    std.sys.write_text("$file.new", std.json.encode(record))?
+    std.sys.Fs.rename("$file.new", file)?
+}
+
+/// What is kept of this folder, the latest first. Files that cannot be read are left out.
+priv fn records_of(folder: str) -> Vec<Kept> needs { std.sys.Fs, std.sys.Env } {
+    let place = records_folder(folder)
+    let files = std.sys.Fs.list(place) ?? []
+    let names = [ file.name.clone() for file in files if file.name.ends_with(".json") ]
+    names.sort()
+    let out: Vec<Kept> = []
+    for i in 0..std.num.min(names.len(), OFFERED) {
+        let name: str = names[names.len() - 1 - i].clone()
+        let text = std.sys.Fs.read_text("$place/$name") ?? ""
+        if (try std.json.decode<Record>(text)).ok() is .Some(record) {
+            // Two folders can have the same name here.
+            if record.folder == folder {
+                out.push(Kept { began: name[0..name.len() - ".json".len()].clone(), record })
+            }
+        }
+    }
+    out
+}
+
+priv fn records_folder(folder: str) -> str needs { std.sys.Env } {
+    "${home()}/.config/ichor/sessions/${file_name_for(folder)}"
+}
+
+/// A path as the name of one file. Two paths can have the same.
+priv fn file_name_for(path: str) -> str {
+    let name = path.replace("/", "-")
+    let start = name.floor_char_boundary(name.len() - std.num.min(name.len(), LONGEST_NAME))
+    name[start..].clone()
+}
+
+/// How long ago something was, given the time when it began and the time now.
+priv fn ago(began: str, now: str) -> str {
+    let start = std.num.parse_u64(began) ?? 0
+    let end = std.num.max(std.num.parse_u64(now) ?? 0, start)
+    let seconds = (end - start) / NANOS
+    if seconds < MINUTE { return "just now" }
+    if seconds < HOUR { return "${seconds / MINUTE} min ago" }
+    if seconds < DAY { return "${seconds / HOUR} h ago" }
+    if seconds < 2 * DAY { "1 day ago" } else { "${seconds / DAY} days ago" }
+}

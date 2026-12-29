@@ -1,0 +1,77 @@
+/// How a project is tested. Ichor finds that out by itself, and runs it after it has changed something.
+///
+/// Only commands that are written down here are found, never one out of a file of the project.
+namespace ichor
+
+/// Scripts of a `package.json` that only look and change nothing.
+priv const SCRIPTS: [str; 8] = [
+    "test", "check", "typecheck", "type-check", "check-types", "lint", "format:check", "fmt:check"
+]
+/// Targets of a `Makefile`.
+priv const TARGETS: [str; 3] = ["test", "check", "lint"]
+/// A script that `npm init` writes, and that only fails.
+priv const NO_TEST: str = "no test specified"
+
+/// The commands that check this project, in the order in which they are run.
+priv fn checks_of(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if has(folder, "package.blood") || has(folder, "workspace.blood") {
+        for command in ["blood check", "blood lint", "blood test"] { out.push(command.clone()) }
+    }
+    for command in scripts_of(folder) { out.push(command.clone()) }
+    if has(folder, "Cargo.toml") {
+        for command in ["cargo test", "cargo fmt --check"] { out.push(command.clone()) }
+    }
+    if has(folder, "go.mod") {
+        for command in ["go vet ./...", "go test ./..."] { out.push(command.clone()) }
+    }
+    for command in python_checks(folder) { out.push(command.clone()) }
+    if has(folder, "artisan") { out.push("php artisan test") }
+    if has(folder, "vendor/bin/pint") { out.push("vendor/bin/pint --test") }
+    for line in content_of(folder, "Makefile").lines() {
+        for target in TARGETS {
+            if line.starts_with("$target:") { out.push("make $target") }
+        }
+    }
+    out
+}
+
+/// What the scripts of a `package.json` offer, run by the manager whose lock file is there.
+priv fn scripts_of(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let package = (try std.json.Value.parse(content_of(folder, "package.json"))).ok()
+    let .Some(all) = package else { return out }
+    let .Some(scripts) = all.get_view("scripts") else { return out }
+    let manager = if has(folder, "bun.lock") || has(folder, "bun.lockb") {
+        "bun"
+    } else if has(folder, "pnpm-lock.yaml") {
+        "pnpm"
+    } else if has(folder, "yarn.lock") {
+        "yarn"
+    } else {
+        "npm"
+    }
+    for name in SCRIPTS {
+        let .Some(script) = scripts.get_view(name) else { continue }
+        let words = script.as_str() ?? ""
+        if !words.is_empty() && !words.contains(NO_TEST) { out.push("$manager run $name") }
+    }
+    out
+}
+
+priv fn python_checks(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let project = content_of(folder, "pyproject.toml")
+    let start = if has(folder, "uv.lock") { "uv run " } else { "" }
+    if project.contains("ruff") { out.push("${start}ruff check") }
+    if project.contains("pytest") || has(folder, "pytest.ini") { out.push("${start}pytest") }
+    out
+}
+
+priv fn has(folder: str, name: str) -> bool needs { std.sys.Fs } { is_there("$folder/$name") }
+
+/// What is in a file of the project, or nothing when it is not there or leads elsewhere.
+priv fn content_of(folder: str, name: str) -> str needs { std.sys.Fs } {
+    let path = place(folder, name) catch { ToolError { .. } => return "" }
+    text_of(path) ?? ""
+}

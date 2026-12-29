@@ -1,0 +1,101 @@
+/// Finding files, and lines in them.
+namespace ichor
+
+/// Folders that hold what was built or fetched. Git leaves them out by itself, when there is a .gitignore.
+priv const NOT_SOURCE: [str; 6] = [".git", "node_modules", "target", "dist", ".venv", "__pycache__"]
+priv const MOST_FILES: u64 = 2000
+priv const MOST_MATCHES: u64 = 200
+/// Of a longer line only the beginning is shown.
+priv const WIDEST_MATCH: u64 = 300
+
+@derive(std.Json)
+priv struct ListArguments { folder: str = "." }
+
+@derive(std.Json)
+priv struct SearchArguments { pattern: str, folder: str = "." }
+
+priv fn list_files(folder: str, given: ListArguments) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { ToolError }
+{
+    let files = files_below(folder, given.folder)?
+    if files.is_empty() { return "(no files)" }
+    let shown = std.num.min(files.len(), MOST_FILES)
+    let out = ""
+    for file in files[0..shown] { out.push("$file\n") }
+    if shown < files.len() { out.push("(${files.len() - shown} more: name a folder)\n") }
+    out
+}
+
+priv fn search(folder: str, given: SearchArguments) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { ToolError }
+{
+    let matcher = regex.Matcher.compile(given.pattern, regex.CompileOptions { budget: .Runtime }) catch {
+        regex.Refused { why, .. } => fail ToolError { why: "the pattern does not work: $why" }
+    }
+    let out = ""
+    let count: u64 = 0
+    for file in files_below(folder, given.folder)? {
+        // What is no text, too large or gone by now has nothing to find.
+        let text = (try text_of("$folder/$file")).ok() ?? ""
+        let lines = text.lines()
+        for i in 0..lines.len() {
+            if !regex.is_match(matcher, lines[i]) { continue }
+            if count == MOST_MATCHES { return "$out(more than $MOST_MATCHES: search for less)\n" }
+            count += 1
+            out.push("$file:${i + 1}: ${start_of(lines[i], WIDEST_MATCH)}\n")
+        }
+    }
+    if count == 0 { "(nothing found)" } else { out }
+}
+
+/// The files below a folder of the project, as paths from the project on, without secrets.
+priv fn files_below(project: str, folder: str) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { ToolError }
+{
+    let start = place(project, folder)?
+    let found: Vec<str> = []
+    let is_known = is_there("$project/.git") && add_from_git(mut found, project, start)
+    if !is_known { add_from_folder(mut found, project, start) }
+    found.sort()
+    [ file.clone() for file in found if !is_secret(file) ]
+}
+
+/// Git knows best what belongs to a project. Returns whether it could tell.
+priv fn add_from_git(mut found: Vec<str>, project: str, start: str) -> bool
+    needs { std.sys.Process, std.sys.Env }
+{
+    let command = std.sys.command("git")
+    // A repository can name a program for Git to start, and this one may come from anywhere.
+    for word in ["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "ls-files", "-co"] {
+        std.sys.arg(mut command, word)
+    }
+    for word in ["--exclude-standard", "--deduplicate", "--", start.clone()] {
+        std.sys.arg(mut command, word)
+    }
+    command.cwd = project.clone()
+    command.env = .Some(clean_environment())
+    let done = std.sys.Process.run_status(command) catch { std.sys.IoError { .. } => return false }
+    if !(done.status is .Code(0)) { return false }
+    for line in done.stdout.lines() {
+        if !line.is_empty() { found.push(line.clone()) }
+    }
+    true
+}
+
+priv fn add_from_folder(mut found: Vec<str>, project: str, folder: str) needs { std.sys.Fs } {
+    for entry in std.sys.Fs.list(folder) ?? [] {
+        let path = "$folder/${entry.name}"
+        match entry.kind {
+            .Dir => {
+                let is_source = !NOT_SOURCE.any({ name => name == entry.name })
+                if is_source { add_from_folder(mut found, project, path) }
+            }
+            .File => found.push(path[project.len() + 1..].clone())
+            // A link could lead anywhere, or in circles.
+            _ => {}
+        }
+    }
+}

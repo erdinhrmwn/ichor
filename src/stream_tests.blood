@@ -1,0 +1,60 @@
+namespace ichor
+
+priv fn piece_of(delta: str) -> str {
+    "data: {\"choices\":[{\"index\":0,\"delta\":$delta,\"finish_reason\":null}]}\n\n"
+}
+
+/// A piece with a part of a call in it.
+priv fn call_piece(part: str) -> str { piece_of("{\"tool_calls\":[$part]}") }
+
+priv const END: str = """
+    data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+    data: [DONE]
+    """
+
+/// The calls that a stream of these parts makes.
+priv fn calls_in(parts: [str]) -> Vec<ToolCall> fails { ModelError } {
+    let body = ""
+    for part in parts { body.push(call_piece(part)) }
+    reply_in("$body$END")?.message.calls()
+}
+
+test "words that come in pieces are put together" {
+    let usage = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":2}}\n\n"
+    let start = piece_of("{\"role\":\"assistant\"}")
+    let words = "${piece_of("{\"content\":\"Hel\"}")}: still busy\n\n${piece_of("{\"content\":\"lo\"}")}"
+    let body = "$start$words$usage$END"
+    assert is_stream(body)
+    let reply = reply_in(body)?
+    assert reply.message.words() == "Hello" && reply.message.calls().is_empty()
+    assert reply.usage.total() == 9
+    assert reply_in(body.replace("\n", "\r\n"))?.message.words() == "Hello"
+}
+
+test "calls that come in pieces are put together, also two at once" {
+    let first = r#"{"index":0,"id":"a","type":"function","function":{"name":"run","arguments":""}}"#
+    let second = r#"{"index":1,"id":"b","function":{"name":"read_file","arguments":"{\"pa"}}"#
+    let more = r#"{"index":0,"function":{"arguments":"{\"command\":\"ls\"}"}}"#
+    let rest = r#"{"index":1,"function":{"arguments":"th\":\"x\"}"}}"#
+    let calls = calls_in([first, second, more, rest])?
+    assert calls.len() == 2
+    assert calls[0].id == "a" && calls[0].function.name == "run"
+    assert calls[0].function.arguments == r#"{"command":"ls"}"#
+    assert calls[1].id == "b" && calls[1].function.arguments == r#"{"path":"x"}"#
+}
+
+test "calls without numbers are told apart by their ids" {
+    let first = r#"{"id":"a","function":{"name":"run","arguments":"{"}}"#
+    let more = r#"{"id":"a","function":{"name":"run","arguments":"}"}}"#
+    let second = r#"{"id":"b","function":{"name":"run","arguments":"{}"}}"#
+    let calls = calls_in([first, more, second])?
+    assert calls.len() == 2 && calls[0].function.arguments == "{}" && calls[0].function.name == "run"
+}
+
+test "an answer that breaks off or fails on the way is refused" {
+    let half = call_piece(r#"{"index":0,"id":"a","function":{"name":"run","arguments":"{}"}}"#)
+    assert (try reply_in(half)).err() is .Some(.Garbled(_))
+    let failed = "${half}data: {\"error\":{\"message\":\"too busy\"}}\n\n"
+    assert (try reply_in(failed)).err() == .Some(.Garbled("too busy"))
+}

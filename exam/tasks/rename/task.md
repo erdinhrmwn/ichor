@@ -1,0 +1,1 @@
+Rename the function `getUser` to `loadUser` everywhere in the code, tests and comments too. Three things stay as they are: `getUserName`, which is another function, the key `getUser` in `api.json`, which other programs use, and `CHANGELOG.md`, which tells about the past. No old name may be left behind to keep things working.

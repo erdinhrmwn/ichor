@@ -1,0 +1,82 @@
+namespace ichor
+
+priv fn call_of(id: str, name: str, arguments: str) -> ToolCall {
+    ToolCall { id: id.clone(), function: FunctionCall { name: name.clone(), arguments: arguments.clone() } }
+}
+
+test "agents that are asked at once all report, and more than a few are refused" {
+    let calls: Vec<ToolCall> = [call_of("other", "list_files", "{}")]
+    for i in 1..=5 { calls.push(call_of("a$i", "ask_agent", "{\"task\":\"part $i\"}")) }
+    calls.push(call_of("bad", "ask_agent", "{}"))
+    let asks = Message { role: .Assistant, tool_calls: .Some(calls) }
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Model.Script([asks, says("Done.")].to_vec()),
+        Person.Absent,
+    } {
+        std.sys.Fs.make_dir_all("/project")?
+        let s = session()
+        assert s.work("Find out")? == .Answered("Done.")
+        // Instructions, the task, the calls, seven answers in their order, and the end.
+        assert s.messages.len() == 11 && s.messages[3].words() == "(no files)"
+        assert s.messages[4].words().ends_with("looked at part 1")
+        assert s.messages[7].words().ends_with("looked at part 4")
+        assert s.messages[8].words().starts_with("error: at most 4")
+        assert s.messages[9].words().starts_with("error: the arguments do not fit")
+        // Two answers of its own, and four agents.
+        assert s.used.total() == 220 + 40
+    }
+}
+
+/// Goes on looking until it is told that the time is over, and tries to write as well.
+priv layer Model.Restless: Model {
+    fn complete(request: Request) -> Reply {
+        let last = request.messages[request.messages.len() - 1].words()
+        if last == REPORT_NOW { return Reply { message: says("Half of it.") } }
+        let is_first = request.messages.len() == 2
+        let write = calls("write_file", "{\"path\":\"a.txt\",\"text\":\"a\"}")
+        Reply { message: if is_first { write } else { calls("list_files", "{}") } }
+    }
+    fn offers() -> Vec<Offer> { [] }
+}
+
+test "an agent that helps cannot write, and reports when its time is over" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Nobody,
+        Helpers.Nobody,
+        Model.Restless,
+        Person.Willing,
+    } {
+        std.sys.Fs.make_dir_all("/project")?
+        let h = helper_for(an_order())
+        assert !h.tools.contains(.WriteFile) && !h.tools.contains(.Run) && !h.tools.contains(.AskAgent)
+        let report = help(move h, "Look for ever")
+        assert report.words == "Half of it." && report.steps == HELPER_LIMITS.turns + 1
+        assert !std.sys.Fs.exists("/project/a.txt")?
+    }
+}
+
+priv fn an_order() -> Order {
+    let (server, key) = ("https://a.example/v1", "k")
+    Order { server, key, folder: "/project", model: "m", room: 0, task: "Look" }
+}
+
+test "what agents say to each other fits into one line" {
+    let order = Order { task: "one\ntwo", ..an_order() }
+    let line = std.json.encode(order)
+    assert !line.contains("\n") && std.json.decode<Order>(line)?.task == "one\ntwo"
+    let report = Report { words: "a\nb", used: Usage { prompt_tokens: 1 }, steps: 2 }
+    let said = std.json.encode(HelperLine { report: .Some(report) })
+    assert !said.contains("\n") && std.json.decode<HelperLine>(said)?.report is .Some(Report { steps: 2, .. })
+}

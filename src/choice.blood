@@ -1,0 +1,94 @@
+/// Which model to use: the server knows which there are, and the person chooses once.
+namespace ichor
+
+/// What is remembered.
+@derive(std.Json)
+priv struct Choices {
+    /// The chosen model by the address of its server.
+    models: Map<str, str> = Map.new()
+    /// How much each of these can take, or 0 when their server does not tell.
+    rooms: Map<str, u64> = Map.new()
+}
+
+/// The model that was chosen for this server before, or else one that the person chooses now.
+priv fn model_to_use(place: str, theme: Theme) -> Option<Offer>
+    needs { Model, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty }
+{
+    let known = choices()
+    let .Some(name) = known.models.lookup(place) else { return choose_model(place, theme) }
+    if known.rooms.lookup(name) is .Some(room) { return .Some(Offer { name, room }) }
+
+    // Asked once. A server that does not answer now will say so when there is something to do.
+    let offers = Model.offers() ?? []
+    for offer in offers {
+        if offer.name == name {
+            remember(place, offer)
+            return .Some(offer.clone())
+        }
+    }
+    .Some(Offer { name })
+}
+
+/// A model that is wanted for this time only. What it can take is known when it was chosen before.
+priv fn model_named(name: str) -> Offer needs { std.sys.Fs, std.sys.Env } {
+    Offer { name: name.clone(), room: choices().rooms.lookup(name) ?? 0 }
+}
+
+/// Asks for a model, and remembers it. Nothing when there is none or nobody answers, which is told.
+priv fn choose_model(place: str, theme: Theme) -> Option<Offer>
+    needs { Model, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty }
+{
+    let offers = Model.offers() catch {
+        problem => {
+            let _ = complain("cannot ask for the models: ${words_of(problem)}")
+            return .None
+        }
+    }
+    if offers.is_empty() {
+        let _ = complain("the server has no models")
+        return .None
+    }
+    let number: Option<u64> = .Some(0)
+    if offers.len() > 1 {
+        let names = [ offer.name.clone() for offer in offers ]
+        number = ask_for_model(names, choices().models.lookup(place) ?? "", theme)
+    }
+    let .Some(chosen) = number else { return .None }
+    remember(place, offers[chosen])
+    .Some(offers[chosen].clone())
+}
+
+priv fn ask_for_model(names: Vec<str>, now: str, theme: Theme) -> Option<u64>
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty }
+{
+    if !is_somebody_there() {
+        let _ = complain("start it once at a terminal to choose one of ${names.len()} models")
+        return .None
+    }
+    let hint = "choose with the arrows and Enter, or type a part of the name"
+    choose(theme, "model?", hint, Menu.with_search(names, now))
+}
+
+/// What was chosen before. A file that is damaged or missing only means that the person is asked again.
+priv fn choices() -> Choices needs { std.sys.Fs, std.sys.Env } {
+    let text = std.sys.Fs.read_text(choices_file()) ?? ""
+    std.json.decode<Choices>(text) ?? Choices {}
+}
+
+priv fn remember(place: str, model: Offer) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let all = choices()
+    all.models.insert(place.clone(), model.name.clone())
+    all.rooms.insert(model.name.clone(), model.room)
+    let file = choices_file()
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
+        std.sys.write_text(file, std.json.encode_pretty(all))?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let _ = complain("cannot remember the model in $file: $kind")
+        }
+    }
+}
+
+/// Only addresses and names of models are in there, and no key.
+priv fn choices_file() -> str needs { std.sys.Env } { "${home()}/.config/ichor/models.json" }

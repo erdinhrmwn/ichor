@@ -1,0 +1,190 @@
+/// The website: every page in `docs/`, the exam, and a first page. Run it in this folder.
+namespace site
+
+priv struct Page { source: str, name: str, title: str, about: str }
+
+/// All pages, in the order in which they are read.
+priv fn pages() -> Vec<Page> {
+    [
+        Page {
+            source: "../docs/start.md"
+            name: "start"
+            title: "Get started"
+            about: "Install Ichor, connect it to a model, and give it a first task."
+        }
+        Page {
+            source: "../docs/use.md"
+            name: "use"
+            title: "Everyday use"
+            about: "Questions, modes, checks, commands and keys."
+        }
+        Page {
+            source: "../docs/safety.md"
+            name: "safety"
+            title: "Safety"
+            about: "What needs your yes, and what Ichor does not protect you from."
+        }
+        Page {
+            source: "../docs/extend.md"
+            name: "extend"
+            title: "Skills and tool servers"
+            about: "Teach Ichor something new with AGENTS.md, skills and tool servers."
+        }
+        Page {
+            source: "../exam/README.md"
+            name: "exam"
+            title: "The exam"
+            about: "Ten small tasks to compare agents that work in a terminal."
+        }
+    ]
+}
+
+priv const OUT: str = "dist"
+/// Files that are copied as they are.
+priv const COPIED: [str; 5] = [
+    "style.css", "session.js", "fonts/plex-mono-400.otf", "fonts/plex-mono-700.otf", "fonts/OFL.txt"
+]
+
+priv enum Problem { Problem { why: str } }
+
+priv fn text_of(path: str) -> str needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail Problem.Problem { why: "cannot read $path: $kind" }
+        std.Malformed { .. } => fail Problem.Problem { why: "$path is not text" }
+    }
+}
+
+priv fn save(name: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.write("$OUT/$name", bytes) catch {
+        std.sys.IoError { kind, .. } => fail Problem.Problem { why: "cannot write $OUT/$name: $kind" }
+    }
+}
+
+/// What stands between two marks, for every place where the first one is.
+priv fn all_between(text: str, start: str, end: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let parts = text.split(start)
+    for part in parts.slice(1, parts.len()) {
+        found.push(part.split(end)[0].clone())
+    }
+    found
+}
+
+/// The links to all pages. The one that is open is marked.
+priv fn menu(all: Vec<Page>, open: str) -> str {
+    let out = ""
+    for page in all {
+        let mark = if page.name == open { " aria-current=\"page\"" } else { "" }
+        out.push("<li><a href=\"${page.name}.html\"$mark>${page.title}</a></li>\n")
+    }
+    out
+}
+
+/// The headings of a page, to go to.
+priv fn contents(html: str) -> str {
+    let out = ""
+    for heading in all_between(html, "<h2 id=\"", "</h2>") {
+        let cut = heading.find("\">") ?? 0
+        out.push("<li><a href=\"#${heading[0..cut]}\">${heading[cut + 2..]}</a></li>\n")
+    }
+    out
+}
+
+/// A page as HTML, with links between pages, and tables that can be moved on a small screen.
+priv fn body_of(all: Vec<Page>, page: Page) -> str needs { std.sys.Fs } fails { Problem } {
+    let html = md.to_html(text_of(page.source)?)
+    for other in all { html = html.replace("href=\"${other.name}.md", "href=\"${other.name}.html") }
+    let wide = "<div class=\"wide\" tabindex=\"0\" role=\"group\" aria-label=\"Table\"><table>"
+    html.replace("<table>", wide).replace("</table>", "</table></div>")
+}
+
+/// What is filled into the frame that all pages share.
+priv struct Filling { title: str, about: str, menu: str, body: str }
+
+/// The body comes last, so that nothing is filled in within it.
+priv fn filled(frame: str, with: Filling) -> str {
+    let head = frame.replace("{title}", with.title).replace("{about}", with.about)
+    head.replace("{menu}", with.menu).replace("{body}", with.body)
+}
+
+priv fn is_copied(link: str) -> bool {
+    for name in COPIED {
+        if name == link { return true }
+    }
+    false
+}
+
+/// Finds links that lead nowhere.
+priv fn check_links(made: Map<str, str>) fails { Problem } {
+    for name in made.keys_view() {
+        let html = made.lookup(name) ?? ""
+        for link in all_between(html, "href=\"", "\"") {
+            if link.starts_with("https://") || is_copied(link) { continue }
+            let parts = link.split("#")
+            // A link that begins with # stays on its page.
+            let target = if parts[0].is_empty() { name[0..] } else { parts[0][0..] }
+            let .Some(page) = made.lookup(target) else {
+                fail Problem.Problem { why: "$name leads to $link, which is not there" }
+            }
+            if parts.len() > 1 && !page.contains("id=\"${parts[1]}\"") {
+                fail Problem.Problem { why: "$name leads to $link, and there is no such heading" }
+            }
+        }
+    }
+}
+
+priv fn build() -> u64 needs { std.sys.Fs } fails { Problem } {
+    let all = pages()
+    let frame = text_of("look/frame.html")?
+    let reading = text_of("look/reading.html")?
+    let made: Map<str, str> = Map.new()
+
+    let home = text_of("look/home.html")?
+    let about = "A coding agent for the terminal that asks before it changes a file or runs a command."
+    let first = Filling { title: "Ichor", about, menu: menu(all, ""), body: home }
+    made.insert("index.html", filled(frame, first))
+    for page in all {
+        // The contents stand between the title and the text.
+        let html = body_of(all, page)?
+        let cut = html.find("</h1>") catch {
+            NotFound => fail Problem.Problem { why: "${page.source} has no title" }
+        }
+        let end = cut + "</h1>".len()
+        let start = reading.replace("{heading}", html[0..end]).replace("{contents}", contents(html))
+        let filling = Filling {
+            title: "${page.title} - Ichor"
+            about: page.about.clone()
+            menu: menu(all, page.name)
+            body: start.replace("{text}", html[end..])
+        }
+        made.insert("${page.name}.html", filled(frame, filling))
+    }
+    check_links(made)?
+
+    std.sys.Fs.make_dir_all("$OUT/fonts") catch {
+        std.sys.IoError { kind, .. } => fail Problem.Problem { why: "cannot make $OUT: $kind" }
+    }
+    for name in made.keys_view() { save(name, std.bytes.of_str(made.lookup(name) ?? ""))? }
+    for name in COPIED {
+        let bytes = std.sys.Fs.read("look/$name") catch {
+            std.sys.IoError { kind, .. } => fail Problem.Problem { why: "cannot read look/$name: $kind" }
+        }
+        save(name, bytes)?
+    }
+    made.len()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let count = build()?
+            std.sys.Stdio.eprintln("$count pages in $OUT/")
+            0
+        } catch {
+            Problem.Problem { why } => {
+                std.sys.Stdio.eprintln("site: $why")
+                1
+            }
+        }
+    }
+}

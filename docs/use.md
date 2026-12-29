@@ -1,0 +1,99 @@
+# Everyday use
+
+Write a task and press Return. Ichor reads what it needs, shows you every change before it makes it, and runs commands to check the result.
+
+## Answer its questions
+
+When Ichor wants to change a file or run a command, it shows you exactly what, and waits. Choose with the arrow keys and Return, or press a letter:
+
+| Key | Answer |
+|---|---|
+| `y` | Yes, this once |
+| `a` | Yes, and to all changes, or to this same command, until the session ends |
+| `p` | Yes, and to this command in this project from now on |
+| `n` | No. The model is told, and looks for another way or asks you |
+| Ctrl-C | Stop the whole task |
+
+`/permissions` lists what you have allowed in a project, and lets you take it back.
+
+## Modes
+
+Press Shift-Tab to switch. The current mode is shown below the input.
+
+| Mode | What it does |
+|---|---|
+| asks first | Asks for every change and every command. Ichor starts in this mode |
+| changes files freely | Changes files in the project without asking. Commands still need a yes |
+| only plans | Reads and searches, changes nothing, and ends with a plan. You then decide whether to carry it out |
+
+## Point at files
+
+Type `@` to pick a file or folder of your project. Ichor reads it right away, so the model does not have to look for it:
+
+```text
+Why does the total in @src/price.ts ignore the discount?
+```
+
+## Checks
+
+Ichor works out how your project is tested from files such as `package.json`, `Cargo.toml`, `go.mod`, `pyproject.toml` or a `Makefile`. After its first change it asks whether to run those checks.
+
+If you say yes, it runs them after every change. When one fails, the model sees the output and repairs what it broke, up to three times. Checks run without internet, and each may take three minutes.
+
+## Send out agents
+
+Some questions take reading a lot of files. For those the model can send out up to four agents at once. Each starts with an empty conversation, reads and searches on its own, and comes back with a report. Your own conversation stays short.
+
+These agents cannot change files, run commands or send out agents of their own. The tokens they use count towards your session.
+
+## Commands
+
+Type `/` to choose one.
+
+| Command | What it does |
+|---|---|
+| `/help` | Lists commands and keys |
+| `/new` | Starts a new conversation |
+| `/resume` | Continues an earlier conversation in this folder |
+| `/compact` | Summarizes the conversation, so that it takes fewer tokens |
+| `/model` | Switches to another model |
+| `/permissions` | Lists what runs without asking in this project |
+| `/mcp` | Lists tool servers and their tools |
+| `/settings` | Shows or hides the model's thinking, if your server sends it |
+| `/status` | Shows the server, model, mode, context and tokens |
+| `/undo` | Takes back the file changes of the last task |
+| `/diff` | Shows what differs from the last commit |
+| `/init` | Writes `AGENTS.md`, which tells agents about your project |
+| `/exit` | Leaves |
+
+`/undo` only covers files that Ichor edited itself. It cannot take back what a command did, and it leaves a file alone if you have changed it since.
+
+## Keys
+
+| Key | What it does |
+|---|---|
+| Up, Down | Brings back what you wrote before |
+| Right, Return | With an empty input: takes the suggestion shown in grey, or sends it |
+| Shift-Tab | Switches the mode |
+| Option-Return, Ctrl-J | Starts a new line. Shift-Return works in terminals that report it |
+| Option-Left, Option-Right | Moves by words |
+| Option-Delete, Ctrl-W | Deletes a word |
+| Ctrl-U, Ctrl-K | Deletes to the start or the end of the line |
+| Ctrl-L | Clears the screen |
+| Ctrl-C | Stops the task. While you write, clears the input. With an empty input, leaves |
+
+## Long conversations
+
+A conversation that no longer fits the model is summarized, and the task goes on. If your server says how large the context is, a bar below the input shows how full it is.
+
+Ichor saves every conversation after each step, so closing the terminal costs you one step at most. Find it again with `/resume`.
+
+## Scripts
+
+`--yes` works without asking and exits when the task is done:
+
+```bash
+ichor --yes --model NAME "Update the changelog for the last release."
+```
+
+This allows file changes in the folder and commands in the sandbox. The internet and tool servers stay off limits. Use it on a copy or a branch that you can throw away.

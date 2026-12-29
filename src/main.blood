@@ -1,0 +1,140 @@
+/// The program: its settings, and what it needs to begin.
+namespace ichor
+
+/// The same as in `package.blood`: `tools/release.sh` makes sure of that.
+priv const VERSION: str = "0.1.0"
+
+priv const HELP: str = """
+    Ichor, a coding agent for the terminal.
+
+    Usage: ichor [--yes] [--model NAME] [TASK]
+           ichor setup
+           ichor --version
+
+    Without a task it asks for one, and for the next when that is done. It works in the folder where it is
+    started, and asks before it changes a file or runs a command.
+
+    With --yes it works on the task without asking, for scripts. Changes in the folder and commands in the
+    sandbox are allowed then. The internet and servers for tools are not. --model takes another model than
+    the one that is remembered, for this time only.
+
+    While it asks, / shows what else it can do, such as going on with an earlier conversation.
+
+    setup asks for your server and the key for it, and keeps the key in the keychain of macOS. It also runs
+    by itself the first time.
+
+    Settings in the environment, which count before that:
+      ICHOR_ENDPOINT   A server that is compatible with OpenAI, such as https://api.example.com/v1.
+      ICHOR_API_KEY    The key for it. Not needed for a server on this computer.
+      NO_COLOR         Set it to have no colours.
+
+    The models come from the server. It asks once which one to use, and remembers that.
+    """
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+            say("$HELP\n")
+            return 0
+        }
+        if args.len() == 1 && args[0] == "--version" {
+            say("ichor $VERSION\n")
+            return 0
+        }
+        if args.len() == 1 && args[0] == "setup" {
+            return if set_up(theme_for(std.sys.Stdio.is_tty(1))).is_some() { 0 } else { 1 }
+        }
+        if args.len() == 1 && args[0] == HELPER_OPTION { return work_as_helper() }
+        let is_script = false
+        let wanted = ""
+        let words = args.clone()
+        while words.len() > 0 && (words[0] == "--yes" || words[0] == "--model" && words.len() > 1) {
+            let taken: u64 = if words[0] == "--yes" { 1 } else { 2 }
+            if taken == 1 { is_script = true } else { wanted = words[1].clone() }
+            words = words.slice(taken, words.len())
+        }
+        if is_script && words.is_empty() { return complain("--yes needs a task: see --help") }
+        if words.len() > 0 && words[0].starts_with("-") {
+            return complain("there is no option ${words[0]}: see --help")
+        }
+        let folder = project_folder() catch { ToolError { why } => return complain(why) }
+        let theme = theme_for(std.sys.Stdio.is_tty(1))
+        let .Some(server) = server_to_use(theme, !is_script) else { return 1 }
+        let place = server.base.clone()
+        let task = std.text.join(words, " ")
+        let desk = Desk { server: place, folder: folder.clone(), theme: theme.clone(), began: name_for_now() }
+        try {
+            if is_script {
+                provide {
+                    Stop.AtCtrlC,
+                    Person.InScript(theme),
+                    Model.Live(server.clone()),
+                    Helpers.Live(move server),
+                    Outer.Live,
+                } { work_at(mut desk, task, wanted) }
+            } else {
+                provide {
+                    Stop.AtCtrlC,
+                    Person.AtTerminal(theme, folder),
+                    Model.Live(server.clone()),
+                    Helpers.Live(move server),
+                    Outer.Live,
+                } { work_at(mut desk, task, wanted) }
+            }
+        } catch {
+            std.sys.IoError { kind, .. } => complain("cannot listen for Ctrl-C: $kind")
+        }
+    }
+}
+
+/// Finds a model, unless one is wanted by its name, and works until the person has enough.
+priv fn work_at(mut desk: Desk, task: str, wanted: str) -> u8
+    needs {
+        Model,
+        Person,
+        Stop,
+        Outer,
+        Helpers,
+        std.sys.Fs,
+        std.sys.Process,
+        std.sys.Env,
+        std.sys.Stdio,
+        std.sys.Tty,
+        std.sys.Clock,
+    }
+{
+    let found: Option<Offer> = .Some(model_named(wanted))
+    if wanted.is_empty() { found = model_to_use(desk.server, desk.theme) }
+    let .Some(model) = found else { return 1 }
+    let session = begin(desk.folder, model)
+    say(greeting(desk, session))
+    talk(mut session, task, mut desk)
+}
+
+/// The first card: who it is, and where it works with what.
+priv fn greeting(desk: Desk, session: Session) -> str needs { std.sys.Fs, std.sys.Tty } {
+    let theme = desk.theme.clone()
+    let name = "${theme.quiet}╭─${theme.plain} ${theme.label} ICHOR ${theme.plain}"
+    let about = card_body(theme, facts(theme, desk, session).lines(), screen_width())
+    "\n$name\n$about${card_end(theme, "")}"
+}
+
+/// The folder where it was started. Not all of the computer, and not all that belongs to the person.
+priv fn project_folder() -> str needs { std.sys.Fs, std.sys.Env } fails { ToolError } {
+    let folder = std.sys.Fs.resolve(".") catch {
+        std.sys.IoError { .. } => fail ToolError { why: "cannot tell which folder this is" }
+    }
+    let home = std.sys.Fs.resolve(home()) ?? home()
+    if folder == "/" || is_below(folder, home) {
+        fail ToolError { why: "start it in the folder of a project" }
+    }
+    folder
+}
+
+priv fn setting(name: str) -> str needs { std.sys.Env } { (std.sys.Env.var(name) ?? "").trim() }
+
+priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("ichor: ${visible(why)}")
+    1
+}

@@ -1,0 +1,62 @@
+/// Ctrl-C while Ichor works: it stops the task, and not the program.
+namespace ichor
+
+/// Between two looks at whether to stop: a tenth of a second.
+priv const GLANCE: u64 = 100_000_000
+
+/// Whether the person wants an end to what is going on. All that can take long asks for it again and again.
+pub service Stop {
+    /// Stays true until it is forgotten.
+    fn is_asked() -> bool
+    /// Something new begins, which nobody wants to stop yet.
+    fn forget()
+}
+
+/// Listens for Ctrl-C, which no longer ends the program from now on.
+pub layer Stop.AtCtrlC: Stop needs { std.sys.Signals } fails { std.sys.IoError } {
+    let watcher: std.sync.Mutex<std.sys.SignalWatcher> = listen()?
+    let asked: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    defer stop_listening(move watcher)
+
+    fn is_asked() -> bool {
+        if has_heard(watcher) { asked.store(true, .SeqCst) }
+        asked.load(.SeqCst)
+    }
+    fn forget() {
+        let _ = has_heard(watcher)
+        asked.store(false, .SeqCst)
+    }
+}
+
+priv fn listen() -> std.sync.Mutex<std.sys.SignalWatcher>
+    needs { std.sys.Signals }
+    fails { std.sys.IoError }
+{
+    let watcher = std.sys.Signals.open([std.sys.Signal.Int].to_vec())?
+    std.sync.Mutex.new(move watcher)
+}
+
+priv fn stop_listening(move watcher: std.sync.Mutex<std.sys.SignalWatcher>) needs { std.sys.Signals } {
+    let inner = std.sync.Mutex.into_inner(move watcher)
+    std.sys.Signals.close(move inner) ?? ()
+}
+
+/// Whether Ctrl-C was pressed since the last look, no matter how often.
+priv fn has_heard(watcher: std.sync.Mutex<std.sys.SignalWatcher>) -> bool needs { std.sys.Signals } {
+    std.sync.Mutex.with(watcher) { mut w =>
+        let is_heard = false
+        while (std.sys.Signals.try_recv(w) ?? .None).is_some() { is_heard = true }
+        is_heard
+    }
+}
+
+/// Waits, but not longer than the person wants. Returns whether they had enough.
+priv fn wait_unless_stopped(seconds: u64) -> bool needs { std.sys.Clock, Stop, Person } {
+    let end = std.sys.Clock.now() + seconds * 1_000_000_000
+    while std.sys.Clock.now() < end {
+        if Stop.is_asked() { return true }
+        Person.tell(.Passes)
+        std.time.sleep(std.time.nanos(GLANCE))
+    }
+    false
+}

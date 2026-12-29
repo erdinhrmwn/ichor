@@ -1,0 +1,1 @@
+Our server stops now and then with `fatal error: concurrent map writes`, and `cache.go` is where it happens. Make `Cache` safe to use from many goroutines at once. When several of them ask for the same key at the same time, `load` may run only once for it, and all of them get its result. Different keys must not wait for each other. A failed load is not kept.

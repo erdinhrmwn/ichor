@@ -1,0 +1,181 @@
+/// What goes on, as the person sees it: words as they come, thoughts, and a line that moves while they wait.
+namespace ichor
+
+/// Lines longer than this are hard to read, however wide the screen is.
+priv const WIDEST: u64 = 100
+/// The sign in front of what is waited for turns ten times a second.
+priv const SIGNS: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+priv const TURN: u64 = 100_000_000
+/// Who waits for so many seconds wants to know how to stop it.
+priv const PATIENT: u64 = 3
+/// After so long without a word, the silence is explained.
+priv const SILENCE: u64 = 500_000_000
+priv const GAUGE: u64 = 10
+
+/// What is being said, thought or waited for right now.
+pub struct Voice {
+    priv painter: Painter
+    priv is_thinking: bool = false
+    priv is_speaking: bool = false
+    priv shows_thoughts: bool = false
+    /// What is said while no terminal is there to show it word by word.
+    priv kept: str = ""
+    priv work: Option<Work> = .None
+    /// What an agent that helps looks at.
+    priv looks_at: str = ""
+    /// When that began, or when the last word was said.
+    priv since: u64 = 0
+    /// The moving line is on the screen, and its sign is this one.
+    priv is_drawn: bool = false
+    priv sign: u64 = 0
+}
+
+priv fn new_voice(theme: Theme) -> std.sync.Mutex<Voice> {
+    std.sync.Mutex.new(Voice { painter: Painter.new(theme, WIDEST) })
+}
+
+pub fn Voice.tell(mut v: Voice, theme: Theme, event: Event)
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Env, std.sys.Clock }
+{
+    let is_screen = std.sys.Stdio.is_tty(1)
+    match event {
+        .Waits(work) => {
+            v.shows_thoughts = is_screen && settings().shows_thoughts
+            v.end_thoughts(theme)
+            v.clear()
+            v.work = .Some(work)
+            v.since = std.sys.Clock.now()
+            v.draw(theme, work)
+        }
+        .Goes => {
+            v.looks_at = ""
+            v.end_thoughts(theme)
+            v.clear()
+            v.work = .None
+        }
+        .Passes => v.tick(theme)
+        .Thinks(words) => if v.shows_thoughts {
+            v.clear()
+            if !v.is_thinking {
+                say("\n")
+                v.painter = Painter.new(Theme.none(), screen_width())
+            }
+            v.is_thinking = true
+            say("${theme.quiet}${v.painter.add(words)}${theme.plain}")
+        }
+        .Begins => {
+            v.end_thoughts(theme)
+            v.clear()
+            say("\n")
+            v.work = .None
+            v.is_speaking = is_screen
+            v.since = std.sys.Clock.now()
+            v.painter = Painter.new(theme, if is_screen { screen_width() } else { WIDEST })
+            v.kept = ""
+        }
+        .Says(words) => if is_screen {
+            let shown = v.painter.add(words)
+            if !shown.is_empty() {
+                v.clear()
+                say(shown)
+                v.since = std.sys.Clock.now()
+            }
+        } else {
+            v.kept.push(words)
+        }
+        .Ends => {
+            v.clear()
+            v.is_speaking = false
+            if is_screen {
+                say(v.painter.finish())
+                say(if v.painter.is_at_start() { "\n" } else { "\n\n" })
+            } else {
+                say("${visible(without_next(v.kept))}\n\n")
+            }
+        }
+        .SumsUp => say(noted(theme, "compact", "it got long, so it is summed up"))
+        .Uses { tool, about } => say(noted(theme, short_name(tool), about))
+        .Ran { output, end, tenths } => {
+            say(output_card(theme, output, "$end${short_time(tenths)}", screen_width()))
+        }
+        .Checked { command, is_passed, output, end, tenths } => {
+            say(checked_line(theme, command, is_passed, short_time(tenths)))
+            if !is_passed { say(output_card(theme, output, end, screen_width())) }
+        }
+        .HelpersBegin(tasks) => {
+            for task in tasks { say(noted(theme, "agent", fitting(task, screen_width() - MARGIN))) }
+            v.work = .Some(.Helping)
+            v.since = std.sys.Clock.now()
+        }
+        .Looks(about) => v.looks_at = about.clone()
+        .Reported { steps, tokens } => {
+            say(noted(theme, "agent", "reported after $steps answers, ${short_number(tokens)} tokens"))
+        }
+        .Served { name, about } => say(noted(theme, "server", "$name: $about"))
+        .AllChecked => say("\n")
+        .Failed { tool, why } => say(noted(theme, short_name(tool), "no: $why"))
+    }
+}
+
+priv fn Voice.end_thoughts(mut v: Voice, theme: Theme) needs { std.sys.Stdio } {
+    if !v.is_thinking { return }
+    v.is_thinking = false
+    say("${theme.quiet}${v.painter.finish()}${theme.plain}\n")
+}
+
+/// Moves the line on, if there is something to wait for.
+priv fn Voice.tick(mut v: Voice, theme: Theme) needs { std.sys.Stdio, std.sys.Clock } {
+    if v.is_thinking { return }
+    if v.work is .Some(work) { v.draw(theme, work) }
+    // A table is held back until it is complete, which looks as if nothing happened.
+    let is_silent = std.sys.Clock.now() > v.since + SILENCE
+    if v.is_speaking && is_silent && v.painter.is_at_start() { v.draw(theme, .Writing) }
+}
+
+/// Only a terminal can take a line back.
+priv fn Voice.draw(mut v: Voice, theme: Theme, work: Work) needs { std.sys.Stdio, std.sys.Clock } {
+    if theme.plain.is_empty() { return }
+    let lasted = std.sys.Clock.now() - v.since
+    let sign = lasted / TURN
+    if v.is_drawn && sign == v.sign { return }
+    v.is_drawn = true
+    v.sign = sign
+    let time = time_of(lasted / 1_000_000_000)
+    let looks_at = if v.looks_at.is_empty() { "" } else { "  ${fitting(v.looks_at, WIDEST / 3)}" }
+    let line = "${work.words()}$looks_at$time"
+    say("\r\x1b[K${theme.accent}${SIGNS[sign % SIGNS.len()]}${theme.plain} ${theme.quiet}$line${theme.plain}")
+}
+
+priv fn Voice.clear(mut v: Voice) needs { std.sys.Stdio } {
+    if v.is_drawn { say("\r\x1b[K") }
+    v.is_drawn = false
+}
+
+/// How long it takes so far, and after a while how to stop it.
+priv fn time_of(seconds: u64) -> str {
+    if seconds == 0 { return "" }
+    let time = if seconds < 60 { "$seconds s" } else { "${seconds / 60} min ${seconds % 60} s" }
+    if seconds < PATIENT { "  $time" } else { "  $time  Ctrl-C stops" }
+}
+
+/// Tenths of a second, when there were enough of them.
+priv fn short_time(tenths: u64) -> str { if tenths < 10 { "" } else { "  ${tenths / 10}.${tenths % 10} s" } }
+
+/// How full something is, such as `█████░░░░░ 50%`.
+priv fn gauge(part: u64, whole: u64) -> str {
+    let share = std.num.min(part * 100 / std.num.max(whole, 1), 100)
+    let full = share * GAUGE / 100
+    "${"█".repeat(full)}${"░".repeat(GAUGE - full)} $share%"
+}
+
+/// How wide text is written on this screen.
+priv fn screen_width() -> u64 needs { std.sys.Fs, std.sys.Tty } {
+    let screen = std.sys.Fs.open("/dev/stdout", .Read) catch {
+        std.sys.IoError { .. } => return USUAL_COLUMNS
+    }
+    let columns = (try std.sys.Tty.winsize(screen)).ok()
+    std.sys.Fs.close(move screen) ?? ()
+    let .Some(size) = columns else { return USUAL_COLUMNS }
+    let width = size.cols.to_u64()
+    if width == 0 { USUAL_COLUMNS } else { std.num.min(width - 1, WIDEST) }
+}

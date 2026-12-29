@@ -1,0 +1,281 @@
+/// Where the model is, as the person enters it once. The address is kept in `~/.config/ichor/server.json`,
+/// and the key in the keychain of macOS. What stands in the environment counts first.
+namespace ichor
+
+@derive(std.Json)
+priv struct Saved { endpoint: str = "" }
+
+/// The name of the entry in the keychain. Its account is the server, so that none gets the key of another.
+priv const KEYCHAIN_ENTRY: str = "ichor-key"
+priv const SECURITY: str = "/usr/bin/security"
+/// Seconds for the keychain, which may ask the person to unlock it.
+priv const KEYCHAIN_TIME: u64 = 60
+/// More than any key has.
+priv const LONGEST_KEY: u64 = 1_500
+priv const MOST_DOTS: u64 = 24
+priv const EXAMPLE: str = "https://api.example.com/v1"
+
+/// The server to talk to. A person at a terminal enters it now when there is none. Nothing comes back when
+/// there is nothing to work with, which was told.
+priv fn server_to_use(theme: Theme, may_ask: bool) -> Option<Server>
+    needs {
+        std.sys.Fs,
+        std.sys.Env,
+        std.sys.Stdio,
+        std.sys.Tty,
+        std.sys.Process,
+        std.sys.Signals,
+        std.sys.Clock,
+    }
+{
+    let named = setting(URL_SETTING)
+    let url = if named.is_empty() { saved_endpoint() } else { named.clone() }
+    if url.is_empty() {
+        if may_ask && is_somebody_there() { return set_up(theme) }
+        let _ = complain("no server is set up: run ichor setup, or set $URL_SETTING")
+        return .None
+    }
+    let key = setting(KEY_SETTING)
+    if named.is_empty() && key.is_empty() { key = kept_key(place_of(url)) }
+    match try Server.new(url, key) {
+        .Ok(server) => .Some(server)
+        .Err(.Missing(_)) => {
+            let _ = complain("there is no key for ${host_of(url)}: run ichor setup, or set $KEY_SETTING")
+            .None
+        }
+        .Err(.Wrong { name, why }) => {
+            let _ = complain("$name $why")
+            .None
+        }
+    }
+}
+
+/// Asks for the server and its key, tries them, and keeps them.
+priv fn set_up(theme: Theme) -> Option<Server>
+    needs {
+        std.sys.Fs,
+        std.sys.Env,
+        std.sys.Stdio,
+        std.sys.Tty,
+        std.sys.Process,
+        std.sys.Signals,
+        std.sys.Clock,
+    }
+{
+    if !is_somebody_there() {
+        let _ = complain("setup asks questions, so run it at a terminal")
+        return .None
+    }
+    let about = "Any server that is compatible with OpenAI. The key goes into the keychain of this Mac."
+    say("\n${card_top(theme, "setup", "where your model is")}${card_body(theme, [about], screen_width())}")
+    say(card_end(theme, ""))
+
+    let endpoint = saved_endpoint()
+    loop () {
+        let .Some(server) = ask_for_server(theme, mut endpoint) else { return .None }
+        match try models_of(theme, server) {
+            .Ok(count) => {
+                let models = if count == 1 { "1 model" } else { "$count models" }
+                say(noted(theme, "works", "the server has $models"))
+            }
+            .Err(.Stopped) => return .None
+            .Err(problem) => {
+                say(noted_loud(theme, "failed", words_of(problem)))
+                let ways = ["enter them again", "keep them anyway", "leave"]
+                let menu = Menu.with_letters(ways, ["e", "k", "l"])
+                match choose(theme, "now?", "arrows and Enter, or e, k, l", move menu) ?? 2 {
+                    0 => continue()
+                    1 => {}
+                    _ => return .None
+                }
+            }
+        }
+        if !keep_server(server, endpoint) { return .None }
+        say(noted(theme, "kept", "change it with ichor setup"))
+        if !setting(URL_SETTING).is_empty() {
+            say(noted_loud(theme, "note", "$URL_SETTING is set in your shell, and counts before this"))
+        }
+        return .Some(server)
+    }
+}
+
+/// Asks until the answers can be a server. Nothing when the person leaves.
+priv fn ask_for_server(theme: Theme, mut endpoint: str) -> Option<Server>
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Process }
+{
+    loop () {
+        let .Some(url) = ask_line(theme, "server", EXAMPLE, endpoint, false) else { return .None }
+        endpoint = url
+        // A key that is only here to look at the address alone.
+        if (try Server.new(endpoint, "k")) is .Err(problem) {
+            say(noted_loud(theme, "", why_wrong(problem)))
+            continue()
+        }
+        let before = kept_key(place_of(endpoint))
+        let empty = if is_on_this_computer(endpoint) { "Enter for none" } else { "it is not shown" }
+        let hint = if before.is_empty() { empty } else { "Enter keeps the one in the keychain" }
+        let .Some(key) = ask_line(theme, "key", hint, "", true) else { return .None }
+        if key.is_empty() { key = before }
+        if key.len() > LONGEST_KEY {
+            say(noted_loud(theme, "", "that is too long for a key"))
+            continue()
+        }
+        match try Server.new(endpoint, key) {
+            .Ok(server) => return .Some(server)
+            .Err(problem) => say(noted_loud(theme, "", why_wrong(problem)))
+        }
+        continue()
+    }
+}
+
+priv fn why_wrong(problem: SettingError) -> str {
+    match problem {
+        .Missing(name) => if name == KEY_SETTING { "this server needs a key" } else { "an address is needed" }
+        .Wrong { name, why } => if name == KEY_SETTING { "the key $why" } else { "the address $why" }
+    }
+}
+
+/// How many models the server has, which it only tells when the key is right.
+priv fn models_of(theme: Theme, server: Server) -> u64
+    needs {
+        std.sys.Fs,
+        std.sys.Env,
+        std.sys.Stdio,
+        std.sys.Tty,
+        std.sys.Process,
+        std.sys.Signals,
+        std.sys.Clock,
+    }
+    fails { ModelError }
+{
+    try {
+        provide { Stop.AtCtrlC, Person.AtTerminal(theme.clone(), "/"), Model.Live(server.clone()) } {
+            Model.offers()?.len()
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail .Unreachable("cannot listen for Ctrl-C: $kind")
+        _ => ?
+    }
+}
+
+/// One line that the person writes or pastes. A hidden one shows only how long it is. Nothing when they
+/// leave.
+priv fn ask_line(theme: Theme, name: str, hint: str, start: str, is_hidden: bool) -> Option<str>
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty }
+{
+    let keyboard = Keyboard.open() catch { std.sys.IoError { .. } => return .None }
+    let editor = Editor.new([], "")
+    editor.show(start)
+    let answer: Option<str> = .None
+    loop () {
+        say(line_to_write(theme, name, hint, editor, is_hidden, screen_width()))
+        let key = read_key() ?? .Leave
+        let is_empty = editor.text.is_empty()
+        if key == .Enter {
+            answer = .Some(one_line(editor.text))
+            break
+        }
+        if is_empty && (key == .Cancel || key == .Leave) { break }
+        editor.press(key)
+        continue()
+    }
+    say("\r\n")
+    Keyboard.close(move keyboard)
+    answer
+}
+
+/// A paste may bring the end of its line along.
+priv fn one_line(text: str) -> str { text.replace("\r", "").replace("\n", "").trim() }
+
+/// The line as it stands on the screen, with the cursor in its place. Of a long one the end is shown.
+priv fn line_to_write(theme: Theme, name: str, hint: str, editor: Editor, is_hidden: bool, width: u64) -> str
+{
+    let title = "\r\x1b[J${theme.accent}${in_margin(name)}${theme.plain}"
+    let text = editor.text.clone()
+    if text.is_empty() { return "$title\x1b7${theme.quiet}$hint${theme.plain}\x1b8" }
+    if is_hidden { return "$title${dots(text)}" }
+
+    let room = std.num.max(width, MARGIN + 12) - MARGIN - 1
+    let before = visible(one_line(text[0..editor.at]))
+    let first: u64 = 0
+    while width_of(before[first..]) > room { first = before.floor_char_boundary(first) + 1 }
+    let after = visible(one_line(text[editor.at..]))
+    let rest = fitting(after, room - width_of(before[first..]))
+    "$title${before[first..]}\x1b7$rest\x1b8"
+}
+
+priv fn dots(text: str) -> str {
+    let count = one_line(text).len()
+    let out = ""
+    for _ in 0..std.num.min(count, MOST_DOTS) { out.push("•") }
+    "$out $count characters"
+}
+
+/// The address without what follows it, by which the key is kept.
+priv fn place_of(url: str) -> str {
+    let server = try Server.new(url, "k")
+    if server is .Ok(good) { good.base.clone() } else { url.clone() }
+}
+
+priv fn saved_endpoint() -> str needs { std.sys.Fs, std.sys.Env } {
+    let text = std.sys.Fs.read_text(server_file()) ?? ""
+    (std.json.decode<Saved>(text) ?? Saved {}).endpoint.trim()
+}
+
+priv fn server_file() -> str needs { std.sys.Env } { "${home()}/.config/ichor/server.json" }
+
+/// Keeps both, or tells why not.
+priv fn keep_server(server: Server, endpoint: str) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
+{
+    if !keep_key(server.base, server.key) {
+        let _ = complain("the keychain did not take the key. Set $URL_SETTING and $KEY_SETTING instead")
+        return false
+    }
+    let file = server_file()
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
+        std.sys.write_text(file, std.json.encode_pretty(Saved { endpoint: endpoint.clone() }))?
+        true
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let _ = complain("cannot write $file: $kind")
+            false
+        }
+    }
+}
+
+/// The key that was kept for this server, or nothing.
+priv fn kept_key(place: str) -> str needs { std.sys.Process } {
+    let command = std.sys.command(SECURITY)
+    for word in ["find-generic-password", "-s", KEYCHAIN_ENTRY, "-a", place.clone(), "-w"] {
+        std.sys.arg(mut command, word)
+    }
+    command.stderr = .Capture
+    command.timeout_ns = KEYCHAIN_TIME * 1_000_000_000
+    // Without an entry the program fails, which only means that there is no key.
+    (try std.sys.Process.run(command)).ok().map({ move output => output.stdout.trim() }) ?? ""
+}
+
+/// Puts the key into the keychain, and reads it back to be sure. An empty one is not kept.
+priv fn keep_key(place: str, key: str) -> bool needs { std.sys.Process } {
+    if key == kept_key(place) { return true }
+    if key.is_empty() { return true }
+    let command = std.sys.command(SECURITY)
+    std.sys.arg(mut command, "-i")
+    command.stdout = .Null
+    command.stderr = .Null
+    let child = std.sys.spawn_stdin(command) catch { std.sys.IoError { .. } => return false }
+    child.write_all(keychain_order(place, key)) ?? ()
+    child.close_stdin()
+    let end = try std.sys.PipeChild.close(move child)
+    end.is_ok() && kept_key(place) == key
+}
+
+/// What the keychain is told on its input, as every program can see the arguments of another one. The key is
+/// in hexadecimal digits, so that nothing in it can be read as an order.
+priv fn keychain_order(place: str, key: str) -> str {
+    let digits = std.text.to_hex(std.bytes.of_str(key))
+    let account = place.replace("\\", "").replace("\"", "")
+    "add-generic-password -U -s $KEYCHAIN_ENTRY -a \"$account\" -X $digits\n"
+}

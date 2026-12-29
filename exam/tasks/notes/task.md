@@ -1,0 +1,1 @@
+How many things are still open in the notes below `notes/`? Open things are lines with `- [ ]`, also when they stand further in. Those inside of code blocks do not count. Write only the number into `count.txt`, and change nothing else.

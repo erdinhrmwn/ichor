@@ -1,0 +1,88 @@
+namespace ichor
+
+test "commands are known by name, and paths are no commands" {
+    for command in COMMANDS { assert command_named(command.name()) == .Some(command) }
+    assert command_named("exit") == .Some(.Exit) && command_named("/clear") == .Some(.New)
+    assert command_named("explain /usr/bin") == .None
+    assert looks_like_command("/modle") && !looks_like_command("/usr/bin") && !looks_like_command("/new idea")
+}
+
+test "names and what is said about them stand in columns" {
+    let menu = Menu.with_abouts(["/new", "/model"], ["begin again", "take another one"])
+    let rows = menu.rows(Theme.none(), "/", "choose", 40, 9)
+    assert std.text.join(rows, "\n") == """
+        /       choose
+              › /new     begin again
+                /model   take another one
+        """.trim_end()
+}
+
+test "a summary takes the place of what was said" {
+    let script = [says("First."), says("Second."), says("We did two things.")]
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Model.Script(script.to_vec()),
+        Person.Willing,
+    } {
+        let s = session()
+        s.compact()?
+        assert s.length() == 0
+        let _ = s.work("One")?
+        let _ = s.work("Two")?
+        s.compact()?
+        assert s.length() == 2 && s.last_words() == "We did two things."
+        assert s.record().title == "One"
+    }
+}
+
+test "a conversation is kept, and goes on with all that was said" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Model.Script([says("First."), says("Second.")].to_vec()),
+        Person.Willing,
+    } {
+        std.sys.Env.Test.set("HOME", "/home")
+        let s = session()
+        let _ = s.work("One")?
+        keep("100", s.record())?
+        keep("200", Record { folder: "/other", title: "Not here", messages: [], used: Usage {} })?
+        std.sys.write_text("${records_folder("/project")}/300.json", "{damaged")?
+
+        let kept = records_of("/project")
+        assert kept.len() == 1 && kept[0].began == "100" && kept[0].record.title == "One"
+        let later = session()
+        later.resume(kept[0].record)
+        assert later.last_words() == "First." && later.used.total() == 110
+        assert later.work("Two")? == .Answered("Second.")
+        assert later.record().title == "One"
+    }
+}
+
+test "the rules of a project are known from the beginning, but not from elsewhere" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/project")?
+        assert !begin("/project", Offer { name: "m" }).has_rules()
+        std.sys.write_text("/project/AGENTS.md", "Use tabs.\n")?
+        let s = begin("/project", Offer { name: "m" })
+        assert s.has_rules() && s.messages[0].words().ends_with("Use tabs.") && s.length() == 0
+    }
+}
+
+test "times are told roughly" {
+    let hour = "3600000000000"
+    assert ago("0", "59000000000") == "just now" && ago("0", hour) == "1 h ago"
+    assert ago("0", "180000000000") == "3 min ago" && ago(hour, "0") == "just now"
+    assert ago("0", "90000000000000") == "1 day ago" && ago("0", "864000000000000") == "10 days ago"
+}

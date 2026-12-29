@@ -1,0 +1,9 @@
+/// Builds the website of Ichor out of its documentation.
+Package {
+    name: "site"
+    version: "0.1.0-dev"
+    entry: "site.main"
+    deps: [
+        Dep { name: "md", source: .Blood }
+    ]
+}

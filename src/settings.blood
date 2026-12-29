@@ -1,0 +1,41 @@
+/// What the person wants to see, remembered in `~/.config/ichor/settings.json`.
+namespace ichor
+
+@derive(Copy, std.Json)
+pub struct Settings {
+    /// Whether the thoughts of the model are shown, where the server sends them.
+    pub shows_thoughts: bool = false
+}
+
+/// A file that is damaged or missing means the settings from the beginning.
+priv fn settings() -> Settings needs { std.sys.Fs, std.sys.Env } {
+    let text = std.sys.Fs.read_text(settings_file()) ?? ""
+    std.json.decode<Settings>(text) ?? Settings {}
+}
+
+priv fn settings_file() -> str needs { std.sys.Env } { "${home()}/.config/ichor/settings.json" }
+
+/// Lets the person switch things until they leave.
+priv fn change_settings(theme: Theme) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty } {
+    loop () {
+        let now = settings()
+        let state = if now.shows_thoughts { "shown, where the server sends it" } else { "hidden" }
+        let menu = Menu.with_abouts(["thinking"], [state.clone()])
+        if choose(theme, "set", "Enter switches, Ctrl-C leaves", move menu).is_none() {
+            say("\n${noted(theme, "thinking", state)}")
+            return
+        }
+        now.shows_thoughts = !now.shows_thoughts
+        let file = settings_file()
+        try {
+            std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
+            std.sys.write_text(file, std.json.encode_pretty(now))?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                let _ = complain("cannot remember this in $file: $kind")
+                return
+            }
+        }
+        continue()
+    }
+}

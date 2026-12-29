@@ -1,0 +1,45 @@
+namespace ichor
+
+test "the keychain is told of a key on its input, and nothing in it is an order" {
+    let order = keychain_order("https://a.example/v1", "k\" -A")
+    assert order == "add-generic-password -U -s ichor-key -a \"https://a.example/v1\" -X 6b22202d41\n"
+    assert !keychain_order("https://a\" -A \"b", "k").contains("-A \"")
+}
+
+test "a key belongs to one server, however its address is written" {
+    assert place_of("https://a.example") == "https://a.example/v1"
+    assert place_of("https://a.example/v1/") == "https://a.example/v1"
+    assert place_of("https://a.example/v1/chat/completions") == "https://a.example/v1"
+}
+
+test "a key is not shown while it is entered, and a paste loses the end of its line" {
+    let theme = Theme.none()
+    let editor = Editor.new([], "")
+    assert line_to_write(theme, "key", "it is not shown", editor, true, 80).contains("it is not shown")
+    editor.press(.Text("sk-secret\r\n"))
+    let line = line_to_write(theme, "key", "", editor, true, 80)
+    assert !line.contains("sk") && line.contains("9 characters")
+    assert one_line(editor.text) == "sk-secret"
+}
+
+test "of a long address the part around the cursor is shown" {
+    let editor = Editor.new([], "")
+    editor.show("https://a-very-long-name.example.com/with/a/long/path/v1")
+    let line = line_to_write(Theme.none(), "server", "", editor, false, 40)
+    assert line.contains("/long/path/v1") && !line.contains("https")
+    editor.press(.Home)
+    assert line_to_write(Theme.none(), "server", "", editor, false, 40).contains("https://a-very")
+}
+
+test "the address is remembered without the key" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Null } {
+        std.sys.Env.Test.set("HOME", "/me")
+        assert saved_endpoint() == ""
+        assert keep_server(Server.new("http://localhost:1/v1", "")?, "http://localhost:1")
+        assert saved_endpoint() == "http://localhost:1"
+        // The keychain of this test keeps nothing, and that is noticed.
+        assert !keep_server(Server.new("https://a.example", "secret")?, "https://a.example")
+        assert !std.sys.Fs.read_text(server_file())?.contains("secret")
+        assert saved_endpoint() == "http://localhost:1"
+    }
+}

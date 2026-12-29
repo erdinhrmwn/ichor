@@ -1,0 +1,119 @@
+<main id="content" class="home">
+<section class="first">
+<div class="claim">
+<h1 class="badge">Ichor</h1>
+<p class="tagline">A coding agent for the terminal that <a class="stamp" href="safety.html#what-needs-your-yes">asks first</a>. Works with <a class="stamp" href="start.html#tell-it-where-your-model-is">any model</a> behind an OpenAI-compatible server. Runs commands in a <a class="stamp" href="safety.html#what-ichor-keeps-to">sandbox</a> and <a class="stamp" href="use.html#checks">checks its work</a> with your own tests.</p>
+<p class="state"><em>Early.</em> For Macs with an Apple chip.</p>
+
+<div class="tabs" data-tabs aria-label="Set up Ichor">
+<div data-tab="Install">
+<pre><code>curl -fsSL https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.sh | sh</code></pre>
+</div>
+<div data-tab="Connect">
+<pre><code>ichor setup</code></pre>
+</div>
+<div data-tab="Start">
+<pre><code>cd ~/code/shop
+ichor</code></pre>
+</div>
+</div>
+<p class="onward"><a href="start.html">Get started</a> <a href="use.html">Everyday use</a></p>
+</div>
+
+<div class="session" id="session" role="region" aria-label="An example session">
+<div class="lines" aria-live="polite">
+<p class="task"><span class="sign">›</span> The discount is added to the price. Fix it.</p>
+<p class="quiet"><span class="verb">read</span> src/price.ts</p>
+<div class="card">
+<p class="card-top"><b>change</b> <strong>src/price.ts</strong></p>
+<pre tabindex="0" aria-label="The change"><code><span class="quiet">1  </span> <i>export function</i> total(price: <i>number</i>, discount: <i>number</i>) {
+<span class="removed">2 -   return price + discount</span>
+<span class="added">2 +</span>   <i>return</i> price - discount
+<span class="quiet">3  </span> }</code></pre>
+<p class="card-end">+1 -1</p>
+</div>
+<p class="answer" data-part="changed"><span class="verb">allow?</span> <span data-said>yes</span></p>
+<div data-part="run">
+<div class="card">
+<p class="card-top"><b>run</b></p>
+<pre><code>bun test</code></pre>
+<p class="card-end"></p>
+</div>
+</div>
+<p class="answer" data-part="ran"><span class="verb">allow?</span> <span data-said>yes</span></p>
+<div data-part="passed">
+<div class="card">
+<pre class="quiet"><code>2 pass
+0 fail</code></pre>
+<p class="card-end">exit status 0</p>
+</div>
+<p class="says">Line 2 added the discount. It subtracts it now, and both tests pass.</p>
+</div>
+<p class="answer" data-part="change-refused" hidden><span class="verb">allow?</span> no</p>
+<p class="says" data-part="untouched" hidden>I left the file as it is. The mistake is in line 2 of src/price.ts: it adds the discount, and should subtract it.</p>
+<p class="answer" data-part="run-refused" hidden><span class="verb">allow?</span> no</p>
+<p class="says" data-part="unchecked" hidden>Line 2 subtracts the discount now. I have not checked it, because the tests did not run.</p>
+</div>
+<div class="asks" data-asks hidden></div>
+</div>
+</section>
+
+<section class="part">
+<div class="label">
+<h2>The limits</h2>
+<p>A model can be wrong, and a file it reads can try to mislead it. So the program sets the limits, not the model.</p>
+<p><a href="safety.html#what-it-does-not-protect-you-from">What Ichor does not protect you from</a></p>
+</div>
+<div class="limits">
+<div>
+<h3>Without asking</h3>
+<ul>
+<li>Read and search your project</li>
+<li>Send out agents that only read</li>
+</ul>
+</div>
+<div>
+<h3>With your yes</h3>
+<ul>
+<li>Change or create a file</li>
+<li>Run a command, in the macOS sandbox</li>
+<li>Let a command use the internet</li>
+<li>Use a tool from a tool server</li>
+</ul>
+</div>
+<div>
+<h3>Never</h3>
+<ul>
+<li>Show or change <code>.env</code> and private keys</li>
+<li>Edit files outside your project</li>
+<li>Pass your API key on to a command</li>
+</ul>
+</div>
+</div>
+</section>
+
+<section class="part">
+<div class="label">
+<h2>Three modes</h2>
+<p>Press Shift-Tab to switch. The mode stands below the line where you write.</p>
+</div>
+<dl class="rows">
+<div><dt>asks first</dt><dd>Every change and every command needs your yes. Ichor starts this way.</dd></div>
+<div><dt>changes files freely</dt><dd>Files in the project change without a question. Commands still ask.</dd></div>
+<div><dt>only plans</dt><dd>It reads, thinks, and ends with a plan. Nothing changes until you say so.</dd></div>
+</dl>
+</section>
+
+<section class="part">
+<div class="label">
+<h2>Your project</h2>
+<p>Ichor works with what you already have for your tools and for other agents.</p>
+</div>
+<dl class="rows">
+<div><dt><a href="use.html#checks">Checks</a></dt><dd>Say yes once, and your own tests run after every change. When one fails, the model repairs what it broke.</dd></div>
+<div><dt><a href="extend.html#agentsmd">AGENTS.md</a></dt><dd>The rules of your project are read at the start of every conversation.</dd></div>
+<div><dt><a href="extend.html#skills">Skills</a></dt><dd>The ones you wrote for Claude Code work here too.</dd></div>
+<div><dt><a href="extend.html#tool-servers">Tool servers</a></dt><dd>Programs on your Mac that speak the Model Context Protocol.</dd></div>
+</dl>
+</section>
+</main>

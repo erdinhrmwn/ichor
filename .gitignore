@@ -1,0 +1,10 @@
+# Made when something is built
+dist/
+/ichor
+/exam/exam
+/site/site
+/exam/results/
+# Never in the history
+.env
+.env.*
+!.env.example

@@ -1,0 +1,76 @@
+namespace ichor
+
+/// A theme whose looks can be read.
+priv fn marked() -> Theme {
+    Theme {
+        accent: "\x1b[Am"
+        strong: "\x1b[Bm"
+        italic: "\x1b[Im"
+        code: "\x1b[Cm"
+        plain: "\x1b[0m"
+        ..Theme.none()
+    }
+}
+
+/// Whether it looks the same when it comes letter by letter.
+priv fn is_same_slowly(text: str, width: u64) -> bool {
+    let p = Painter.new(marked(), width)
+    let slowly = ""
+    for letter in letters_of(text) { slowly.push(p.add(letter)) }
+    slowly.push(p.finish())
+    slowly == painted(marked(), text, width)
+}
+
+/// Without any look.
+priv fn bare(text: str, width: u64) -> str { painted(Theme.none(), text, width) }
+
+test "marks between words become looks, and marks without a partner stay" {
+    let out = painted(marked(), "**Ada:** `rubra` dan *miring*", 80)
+    assert out == "\x1b[0m\x1b[BmAda:\x1b[0m \x1b[0m\x1b[Cmrubra\x1b[0m dan \x1b[0m\x1b[Immiring\x1b[0m"
+    assert bare("src/**/*.ts and 2 * 3 * 4", 80) == "src/**/*.ts and 2 * 3 * 4"
+    assert bare("snake_case __init__ a\\*b", 80) == "snake_case __init__ a*b"
+    assert bare("`a**b` **c `d*e` f**", 80) == "a**b c d*e f"
+    assert bare("one ` two", 80) == "one ` two"
+}
+
+test "text that comes in pieces looks the same" {
+    for text in [
+        "# Title\n\nSome **bold words** and `code`.\n- one\n- **two** `x`\n\n1. first\n2. second\n"
+        "a **b** c\n| A | B |\n|---|---|\n| `1` | **2** |\nafter\n"
+        "```rust\nlet x = **1**;\n```\nend [here](https://a.example) é 日本"
+        "**not closed\nnext *line\n---\n> quoted `text`"
+    ] {
+        assert is_same_slowly(text, 30)
+    }
+}
+
+test "lines are broken between words, and lists keep their margin" {
+    assert bare("one two three four", 20) == "one two three four"
+    assert bare("- alpha beta gamma delta epsilon", 20) == "• alpha beta gamma\n  delta epsilon"
+    assert bare("10. alpha beta gamma delta", 20) == "10. alpha beta gamma\n    delta"
+    assert bare("  - deeper", 20) == "  • deeper"
+    assert bare("# Title\n\ntext\n", 20) == "Title\n\ntext\n"
+}
+
+test "a table stands in columns" {
+    let source = "| Milestone | Tahap |\n|---|---|\n| 1. **Berdiri** | 0, 1 |\n| `a|b` | 日本 |\n"
+    assert bare(source, 40) == """
+        Milestone   Tahap
+        ─────────────────
+        1. Berdiri  0, 1
+        a|b         日本
+
+        """
+    let narrow = bare("| Name | About |\n|---|---|\n| x | a long story about something |", 24)
+    assert narrow.starts_with("Name  About") && narrow.contains("\n      ")
+    assert bare("| no table |\n", 40) == "| no table |\n"
+}
+
+test "code keeps its lines as they are" {
+    assert bare("```sh\n  a  **b**\n| c\n```\nend", 40) == "    a  **b**\n  | c\nend"
+}
+
+test "a link shows where it leads" {
+    assert bare("See [the docs](https://a.example/x).", 60) == "See the docs (https://a.example/x)."
+    assert bare("[`src/a.ts`](src/a.ts) and [x] and a[0]", 60) == "src/a.ts and [x] and a[0]"
+}

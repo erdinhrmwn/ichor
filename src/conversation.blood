@@ -1,0 +1,390 @@
+/// The conversation: one task after the other, and the commands between them.
+namespace ichor
+
+/// Rules of a project that are longer than this are cut off.
+priv const MOST_RULES: u64 = 32_000
+/// Git is told not to start other programs, which a repository could name.
+priv const GIT: str = "git -c core.fsmonitor=false --no-pager"
+priv const DIFF: str = "$GIT diff --no-ext-diff --no-textconv --no-color HEAD"
+priv const NEW_FILES: str = "$GIT ls-files --others --exclude-standard"
+
+/// The status of a program that ends by Ctrl-C.
+priv const STOPPED: u8 = 130
+
+/// What stays the same while a person talks.
+pub struct Desk {
+    /// The address of the server.
+    pub server: str
+    /// The folder of the project.
+    pub folder: str
+    pub theme: Theme
+    /// The name under which the conversation is kept.
+    pub began: str
+    /// Tools of the servers, once these were started.
+    pub outer: Option<Vec<OuterTool>> = .None
+}
+
+/// A session that knows the rules of the project, if it has any.
+priv fn begin(folder: str, model: Offer) -> Session needs { std.sys.Fs, std.sys.Env } {
+    let session = Session.new(folder, model.name, ALL_TOOLS)
+    session.use_model(model)
+    session.project = project_of(folder)
+    if rules_of(folder) is .Some(rules) { session.follow(rules) }
+    session.learn_checks(checks_of(folder))
+    session.learn_skills(skills_of(folder))
+    session
+}
+
+/// What stands in the AGENTS.md of a project.
+priv fn rules_of(folder: str) -> Option<str> needs { std.sys.Fs } {
+    let path = place(folder, "AGENTS.md") catch { ToolError { .. } => return .None }
+    let text = text_of(path) catch { ToolError { .. } => return .None }
+    if text.trim().is_empty() { .None } else { .Some(start_of(text.trim(), MOST_RULES)) }
+}
+
+/// Works on one task, or on one after the other when none is given.
+priv fn talk(mut session: Session, task: str, mut desk: Desk) -> u8
+    needs {
+        Model,
+        Person,
+        Stop,
+        Outer,
+        Helpers,
+        std.sys.Fs,
+        std.sys.Process,
+        std.sys.Env,
+        std.sys.Stdio,
+        std.sys.Tty,
+        std.sys.Clock,
+    }
+{
+    if !task.is_empty() { return do_task(mut session, task, "", mut desk) }
+    let status: u8 = 0
+    let past: Vec<str> = []
+    let is_answered = false
+    loop () {
+        // An answer ends with an empty line of its own.
+        if !is_answered { say("\n") }
+        is_answered = false
+        let line_below = status_of(desk, session)
+        let (folder, skills) = (desk.folder.clone(), session.skills.clone())
+        let around = Around { folder, skills, mode: session.mode, status: line_below }
+        let answer = read_answer(desk.theme, past, session.next(), mut around)
+        session.mode = around.mode
+        let .Some(line) = answer else { return status }
+        if line.is_empty() { continue() }
+        if past.is_empty() || past[past.len() - 1] != line { past.push(line.clone()) }
+
+        Stop.forget()
+        match command_named(line) {
+            .Some(.Exit) => return status
+            .Some(command) => do_command(command, mut session, mut desk)
+            .None => if skill_task(session.skills, line) is .Some((words, skill)) {
+                status = do_task(mut session, words, skill, mut desk)
+                is_answered = status == 0
+            } else if looks_like_command(line) {
+                status = complain("there is no command $line: see /help")
+            } else {
+                status = do_task(mut session, line, "", mut desk)
+                is_answered = status == 0
+                if is_answered && session.mode == .Plan && ask_about_plan(desk.theme) is .Some(mode) {
+                    session.mode = mode
+                    status = do_task(mut session, CARRY_OUT, "", mut desk)
+                    is_answered = status == 0
+                }
+            }
+        }
+        continue()
+    }
+}
+
+/// Works on a task. What stands beside it is only for the model.
+priv fn do_task(mut session: Session, task: str, beside: str, mut desk: Desk) -> u8
+    needs {
+        Model,
+        Person,
+        Stop,
+        Outer,
+        Helpers,
+        std.sys.Fs,
+        std.sys.Process,
+        std.sys.Env,
+        std.sys.Stdio,
+        std.sys.Clock,
+    }
+{
+    start_servers(mut session, mut desk)
+    let named = session.read_mentions(task)
+    session.begin(task)
+    if !beside.is_empty() { session.hear(beside) }
+    if !named.is_empty() { session.hear(named) }
+    let ending: std.Result<Option<Ending>, ModelError> = .Ok(.None)
+    while ending is .Ok(.None) {
+        // Before each step, so that a closed terminal costs no more than one of them.
+        keep(desk.began, session.record()) ?? ()
+        ending = try session.step()
+    }
+    keep(desk.began, session.record()) catch {
+        std.sys.IoError { kind, .. } => {
+            let _ = complain("this conversation cannot be kept: $kind")
+        }
+    }
+    match ending {
+        .Err(problem) => complain(words_of(problem))
+        // The words are on the screen already.
+        .Ok(.Some(.Answered(_))) => {
+            // A person sees this below the frame where they write.
+            let tokens = noted(desk.theme, "tokens", "${session.used.total()} so far")
+            if !is_somebody_there() { say(tokens) }
+            0
+        }
+        .Ok(.Some(.Stopped)) => {
+            say(noted(desk.theme, "stopped", "what was done until now stays"))
+            STOPPED
+        }
+        .Ok(.Some(.OutOfTurns)) => complain("stopped after ${session.limits.turns} turns")
+        .Ok(.Some(.OutOfTokens)) => complain("stopped after ${session.used.total()} tokens")
+        .Ok(.None) => 0
+    }
+}
+
+/// Starts the servers for tools, once in every run of the program. Those that a project names need a yes.
+priv fn start_servers(mut session: Session, mut desk: Desk)
+    needs { Person, Outer, std.sys.Fs, std.sys.Env }
+{
+    if desk.outer is .Some(tools) {
+        session.outer = tools.clone()
+        return
+    }
+    let all: Vec<OuterTool> = []
+    for plan in plans_of(desk.folder) {
+        let line = "${plan.name}: ${plan.line()}"
+        if plan.is_from_project && !session.project.servers.contains(line) {
+            match Person.allow(.StartServer { name: plan.name.clone(), line: plan.line() }) {
+                .Yes | .YesFromNowOn => {}
+                .YesInProject => {
+                    session.project.servers.push(line)
+                    session.project.save() ?? ()
+                }
+                .No | .NoInProject | .Stop => continue
+            }
+        }
+        Person.tell(.Waits(.Starting))
+        let started = try Outer.start(plan, desk.folder)
+        Person.tell(.Goes)
+        let about = match started {
+            .Ok(tools) => "${tools.len()} tools"
+            .Err(ToolError { why }) => "no: $why"
+        }
+        Person.tell(.Served { name: plan.name.clone(), about })
+        for tool in started.ok() ?? [] {
+            let is_new = !all.any({ one => one.shown == tool.shown })
+            if is_new && all.len() < MOST_OUTER { all.push(tool.clone()) }
+        }
+    }
+    session.outer = all.clone()
+    desk.outer = .Some(all)
+}
+
+/// The tools of the servers, one line for each.
+priv fn server_list(theme: Theme, tools: Vec<OuterTool>) -> str {
+    if tools.is_empty() { return noted(theme, "servers", "none runs: see README.md for how to name one") }
+    let out = ""
+    for tool in tools {
+        let about = fitting(tool.about, 60)
+        out.push(noted(theme, "tool", "${tool.server}  ${tool.name}  $about"))
+    }
+    out
+}
+
+priv fn do_command(command: Command, mut session: Session, mut desk: Desk)
+    needs {
+        Model,
+        Person,
+        Stop,
+        Outer,
+        Helpers,
+        std.sys.Fs,
+        std.sys.Process,
+        std.sys.Env,
+        std.sys.Stdio,
+        std.sys.Tty,
+        std.sys.Clock,
+    }
+{
+    let theme = desk.theme.clone()
+    match command {
+        .Help => say(help_text(theme))
+        .New => {
+            let mode = session.mode
+            session = begin(desk.folder, session.offer())
+            session.mode = mode
+            desk.began = name_for_now()
+            say("\n${noted(theme, "new", "nothing was said yet")}")
+        }
+        .Resume => resume(mut session, mut desk)
+        .Compact => compact(mut session, desk)
+        .Model => if choose_model(desk.server, theme) is .Some(model) {
+            session.use_model(model)
+            say("\n${noted(theme, "model", model.name)}")
+        }
+        .Status => {
+            say("\n${facts(theme, desk, session)}")
+            say(noted(theme, "mode", session.mode.words()))
+            say(noted(theme, "context", fullness(session)))
+            say(noted(theme, "tokens", "${session.used.total()} of ${session.limits.tokens} in this session"))
+        }
+        .Settings => change_settings(theme)
+        .Servers => {
+            start_servers(mut session, mut desk)
+            say("\n${server_list(theme, session.outer)}")
+        }
+        .Permissions => change_permissions(theme, mut session.project)
+        .Undo => undo(mut session, desk)
+        .Diff => show_difference(desk)
+        .Init => {
+            let _ = do_task(mut session, INIT, "", mut desk)
+        }
+        .Exit => {}
+    }
+}
+
+/// The line below the frame where the person writes.
+priv fn status_of(desk: Desk, session: Session) -> str needs { std.sys.Env } {
+    let parts: Vec<str> = [session.model_name()]
+    if session.room() > 0 { parts.push("context ${gauge(session.in_context(), session.room())}") }
+    if session.used.total() > 0 { parts.push("${short_number(session.used.total())} tokens") }
+    parts.push("/ commands  @ files")
+    // Last, as it can be long, and what does not fit is cut off.
+    parts.push(short_path(desk.folder))
+    std.text.join(parts, "  ·  ")
+}
+
+/// A path with `~` for the home folder.
+priv fn short_path(path: str) -> str needs { std.sys.Env } {
+    let home = home()
+    if !home.is_empty() && is_below(home, path) { "~${path[home.len()..]}" } else { path.clone() }
+}
+
+/// Such as `17.6k`.
+priv fn short_number(number: u64) -> str {
+    if number < 1000 { return "$number" }
+    if number < 1_000_000 { return "${number / 1000}.${number % 1000 / 100}k" }
+    "${number / 1_000_000}.${number % 1_000_000 / 100_000}M"
+}
+
+/// How much of what the model can take is used.
+priv fn fullness(session: Session) -> str {
+    let (used, room) = (session.in_context(), session.room())
+    if room == 0 { "about $used tokens" } else { "${gauge(used, room)} of $room tokens" }
+}
+
+/// Where it works with what.
+priv fn facts(theme: Theme, desk: Desk, session: Session) -> str {
+    let server = noted(theme, "server", host_of(desk.server))
+    let model = noted(theme, "model", session.model_name())
+    let folder = noted(theme, "folder", desk.folder)
+    let rules = if session.has_rules() { noted(theme, "rules", "AGENTS.md") } else { "" }
+    "$server$model$folder$rules"
+}
+
+/// Lets the person choose an earlier conversation, and goes on with it.
+priv fn resume(mut session: Session, mut desk: Desk)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty, std.sys.Clock }
+{
+    let kept = records_of(desk.folder)
+    if kept.is_empty() {
+        let _ = complain("nothing was kept of this folder yet")
+        return
+    }
+    let now = name_for_now()
+    let titles = [ one.record.title.clone() for one in kept ]
+    let times = [ ago(one.began, now) for one in kept ]
+    let hint = "arrows and Enter, or type a part of it"
+    let .Some(number) = choose(desk.theme, "resume", hint, Menu.with_abouts(titles, times)) else { return }
+
+    let chosen = kept[number].clone()
+    let mode = session.mode
+    session = begin(desk.folder, session.offer())
+    session.mode = mode
+    session.resume(chosen.record)
+    desk.began = chosen.began.clone()
+    say("\n${noted(desk.theme, "resume", chosen.record.title)}")
+    let words = session.last_words()
+    if !words.is_empty() { say("\n${painted(desk.theme, words, screen_width())}\n") }
+}
+
+priv fn compact(mut session: Session, desk: Desk)
+    needs { Model, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    let before = session.length()
+    session.compact() catch {
+        problem => {
+            let _ = complain(words_of(problem))
+            return
+        }
+    }
+    if session.length() == before {
+        let _ = complain("there is nothing to sum up yet")
+        return
+    }
+    keep(desk.began, session.record()) ?? ()
+    say(noted(desk.theme, "compact", "from $before to ${session.length()} messages"))
+}
+
+priv fn undo(mut session: Session, desk: Desk) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let undone = session.undo()
+    if undone.is_empty() {
+        let _ = complain("there is no change to take back")
+        return
+    }
+    say("\n")
+    for one in undone {
+        let line = if one.problem is .Some(why) {
+            noted_loud(desk.theme, "left", "${one.path}: $why")
+        } else {
+            noted(desk.theme, "undone", one.path)
+        }
+        say(line)
+    }
+    keep(desk.began, session.record()) ?? ()
+}
+
+priv fn show_difference(desk: Desk)
+    needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, Stop, Person }
+{
+    let (changes, end) = run_in_sandbox(desk.folder, DIFF, false) catch {
+        ToolError { why } => {
+            let _ = complain(why)
+            return
+        }
+    }
+    if end != "exit status 0" {
+        let _ = complain("Git cannot tell: ${start_of(changes, GLIMPSE)}")
+        return
+    }
+    let (files, _) = run_in_sandbox(desk.folder, NEW_FILES, false) catch { ToolError { .. } => ("", "") }
+    say("\n${coloured(desk.theme, changes)}")
+    for file in files.lines() {
+        if !file.is_empty() { say(noted(desk.theme, "new", file)) }
+    }
+    if changes.is_empty() && files.is_empty() { say(noted(desk.theme, "diff", "nothing is different")) }
+}
+
+/// A difference as Git writes it, in the colours of ours.
+priv fn coloured(theme: Theme, changes: str) -> str {
+    let out = ""
+    for line in changes.lines() {
+        if line.starts_with("diff ") {
+            out.push(theme.strong)
+        } else if line.starts_with("+") {
+            out.push(theme.added)
+        } else if line.starts_with("-") {
+            out.push(theme.removed)
+        } else {
+            out.push(theme.quiet)
+        }
+        out.push("${visible(line)}${theme.plain}\n")
+    }
+    out
+}

@@ -1,0 +1,498 @@
+/// Markdown as a terminal can show it, while it still comes in. Nothing here needs a terminal.
+///
+/// Words are given out one by one. Only what cannot be known yet is held back: a word until its end, words
+/// between two marks until the second one, and a table until all of it is there. A mark without its partner
+/// stays as it is, so that `**` in a path is not lost.
+namespace ichor
+
+/// No column of a table is made narrower than this.
+priv const NARROWEST: u64 = 6
+priv const COLUMN_GAP: u64 = 2
+priv const FENCE: str = "```"
+/// The model writes what the person may want next between these.
+priv const NEXT: str = "<next>"
+priv const NEXT_END: str = "</next>"
+/// A longer one does not look like something to send with one key.
+priv const LONGEST_NEXT: u64 = 200
+
+/// Takes text, and gives out what to write on the screen.
+pub struct Painter {
+    priv theme: Theme
+    priv width: u64
+    /// What came in and is not given out yet.
+    priv rest: str = ""
+    priv is_line_start: bool = true
+    priv is_code_block: bool = false
+    priv lexer: syntax.Lexer
+    /// Empty lines that are written when something comes after them.
+    priv blanks: u64 = 0
+    /// The lines of a table that is not complete yet.
+    priv table: Vec<str> = []
+
+    /// How far the cursor is from the left, and where the lines of this paragraph begin.
+    priv column: u64 = 0
+    priv indent: u64 = 0
+    /// The word that is being put together, how wide it is, and whether there is space before it.
+    priv word: str = ""
+    priv word_width: u64 = 0
+    priv has_space: bool = false
+
+    /// How all of this line looks, such as a heading.
+    priv base: str = ""
+    priv is_bold: bool = false
+    priv is_italic: bool = false
+}
+
+/// What a line begins with.
+priv struct Start { taken: u64, shown: str, width: u64, base: str }
+
+/// For a screen of this width.
+pub fn Painter.new(theme: Theme, width: u64) -> Painter {
+    Painter { theme: theme.clone(), width: std.num.max(width, 20), lexer: syntax.start("") }
+}
+
+/// Takes more text, and gives out what can be written by now.
+pub fn Painter.add(mut p: Painter, text: str) -> str {
+    p.rest.push(visible(text).replace("\t", "    "))
+    p.paint(false)
+}
+
+/// Gives out all that is left.
+pub fn Painter.finish(mut p: Painter) -> str {
+    let out = p.paint(true)
+    out.push(p.table_or_text())
+    p.end_word(mut out)
+    out
+}
+
+/// Whether the last line has ended already.
+pub fn Painter.is_at_start(p: Painter) -> bool { p.column == 0 }
+
+/// What an answer offers to do next, or nothing. A model wrote it, so it can never be a command.
+priv fn next_in(answer: str) -> str {
+    let start = answer.rfind(NEXT) ?? answer.len()
+    if start == answer.len() { return "" }
+    let from = start + NEXT.len()
+    let end = answer.find_from(NEXT_END, from) ?? answer.len()
+    let next = visible(answer[from..end].trim())
+    let is_usable = !next.contains("\n") && next.len() <= LONGEST_NEXT
+    if !is_usable || next.starts_with("/") || command_named(next).is_some() { "" } else { next }
+}
+
+/// An answer without the line that offers something.
+priv fn without_next(answer: str) -> str {
+    let lines = [ line.clone() for line in answer.lines() if !line.trim().starts_with(NEXT) ]
+    std.text.join(lines, "\n").trim()
+}
+
+/// All of a text at once.
+priv fn painted(theme: Theme, text: str, width: u64) -> str {
+    let p = Painter.new(theme, width)
+    let out = p.add(text)
+    out.push(p.finish())
+    out
+}
+
+priv fn Painter.paint(mut p: Painter, is_all: bool) -> str {
+    let out = ""
+    while !p.rest.is_empty() {
+        let is_done = if p.is_line_start { p.begin_line(mut out, is_all) } else { p.go_on(mut out, is_all) }
+        if !is_done { break }
+    }
+    out
+}
+
+/// Finds out what a line is. Returns false when more has to come for that.
+priv fn Painter.begin_line(mut p: Painter, mut out: str, is_all: bool) -> bool {
+    let end = p.rest.find("\n") ?? p.rest.len()
+    let is_whole = is_all || end < p.rest.len()
+    let line = p.rest[0..end].clone()
+    let trimmed = line.trim()
+
+    if !p.is_code_block && trimmed.is_empty() {
+        if end == p.rest.len() { return false }
+        p.blanks += 1
+        p.take(end + 1)
+        return true
+    }
+    // What to do next is not said, but offered where the person writes.
+    if trimmed.starts_with(NEXT) || !is_whole && NEXT.starts_with(trimmed) {
+        if is_whole { p.take(std.num.min(end + 1, p.rest.len())) }
+        return is_whole
+    }
+
+    let is_fence = trimmed.starts_with(FENCE)
+    if p.is_code_block || is_fence || trimmed.starts_with("|") {
+        if !is_whole { return false }
+        p.rest = p.rest[std.num.min(end + 1, p.rest.len())..].clone()
+        if !p.is_code_block && !is_fence {
+            if p.table.is_empty() { out.push(p.blank_lines()) }
+            p.table.push(line)
+            return true
+        }
+        out.push(p.table_or_text())
+        out.push(p.blank_lines())
+        if is_fence {
+            p.is_code_block = !p.is_code_block
+            p.lexer = syntax.start(trimmed[FENCE.len()..].trim())
+        } else {
+            out.push("  ${tinted(p.theme, mut p.lexer, line)}\n")
+        }
+        return true
+    }
+
+    let .Some(start) = start_of_line(p.theme, line, is_whole) else { return false }
+    out.push(p.table_or_text())
+    out.push(p.blank_lines())
+    p.rest = p.rest[start.taken..].clone()
+    p.is_line_start = false
+    p.base = start.base.clone()
+    p.indent = start.width
+    p.column = start.width
+    out.push(start.shown)
+    if !p.base.is_empty() { p.word.push(p.base) }
+    true
+}
+
+priv fn Painter.blank_lines(mut p: Painter) -> str {
+    let out = "\n".repeat(p.blanks)
+    p.blanks = 0
+    out
+}
+
+/// What a line begins with, or nothing when that cannot be told yet.
+priv fn start_of_line(theme: Theme, line: str, is_whole: bool) -> Option<Start> {
+    let words = line.trim_start()
+    let spaces = line.len() - words.len()
+    let margin = " ".repeat(spaces)
+    let mark_length: u64 = 0
+    while mark_length < words.len() && is_mark(words.byte(mark_length)) { mark_length += 1 }
+    if mark_length == words.len() && !is_whole { return .None }
+
+    let is_rule = words.len() >= 3 && (words == "-".repeat(words.len()) || words == "*".repeat(words.len()))
+    if is_rule {
+        let shown = "${theme.quiet}${"─".repeat(24)}${theme.plain}"
+        return .Some(Start { taken: line.len(), shown, width: 24, base: "" })
+    }
+    let mark: str = words[0..words.find(" ") ?? words.len()].clone()
+    let taken = spaces + mark.len() + 1
+    if taken > line.len() { return .Some(Start { taken: spaces, shown: margin, width: spaces, base: "" }) }
+
+    if mark == "-" || mark == "*" || mark == "+" {
+        let shown = "$margin${theme.accent}•${theme.plain} "
+        return .Some(Start { taken, shown, width: spaces + 2, base: "" })
+    }
+    if mark == ">" {
+        let shown = "$margin${theme.quiet}│${theme.plain} "
+        return .Some(Start { taken, shown, width: spaces + 2, base: "" })
+    }
+    if !mark.is_empty() && mark == "#".repeat(mark.len()) {
+        let base = if mark.len() < 3 { theme.accent.clone() } else { theme.strong.clone() }
+        return .Some(Start { taken, shown: "", width: 0, base })
+    }
+    if is_number(mark) {
+        return .Some(Start { taken, shown: "$margin$mark ", width: spaces + mark.len() + 1, base: "" })
+    }
+    .Some(Start { taken: spaces, shown: margin, width: spaces, base: "" })
+}
+
+/// Whether a byte can belong to what a line begins with.
+priv fn is_mark(byte: u8) -> bool {
+    std.text.is_ascii_digit(byte) || " #*-+>.)`|".contains(std.text.from_utf8_lossy([byte]))
+}
+
+/// Whether this is the number of an item, such as `12.`
+priv fn is_number(mark: str) -> bool {
+    if mark.len() < 2 || mark.len() > 4 { return false }
+    let is_ended = mark.ends_with(".") || mark.ends_with(")")
+    for i in 0..mark.len() - 1 {
+        if !std.text.is_ascii_digit(mark.byte(i)) { return false }
+    }
+    is_ended
+}
+
+/// Goes on in a line, by one letter or by one mark. Returns false when more has to come first.
+priv fn Painter.go_on(mut p: Painter, mut out: str, is_all: bool) -> bool {
+    let next = p.rest.byte(0)
+    if next == '\n' {
+        p.end_word(mut out)
+        if !p.look().is_empty() { out.push(p.theme.plain) }
+        out.push("\n")
+        p.take(1)
+        p.is_line_start = true
+        p.is_bold = false
+        p.is_italic = false
+        p.has_space = false
+        p.base = ""
+        p.column = 0
+        return true
+    }
+    if next == ' ' {
+        p.end_word(mut out)
+        p.has_space = true
+        p.take(1)
+        return true
+    }
+    if next == '`' { return p.code(is_all) }
+    if next == '[' { return p.link(is_all) }
+    if next == '*' { return p.emphasis(is_all) }
+    if next == '\\' && p.rest.len() == 1 && !is_all { return false }
+    if next == '\\' && p.rest.len() > 1 && "*`_|[]\\".contains(std.text.from_utf8_lossy([p.rest.byte(1)])) {
+        p.take(1)
+    }
+    let end = std.text.next_grapheme(p.rest, 0)
+    // A letter can still grow by what comes after it, such as an accent.
+    if end == p.rest.len() && !is_all && p.rest.byte(0) >= 128 { return false }
+    p.put(p.rest[0..end].clone())
+    p.take(end)
+    true
+}
+
+/// Words between two backticks.
+priv fn Painter.code(mut p: Painter, is_all: bool) -> bool {
+    let (end, is_known) = p.partner("`", 1, is_all)
+    if !is_known { return false }
+    if end == 0 {
+        p.put("`")
+        p.take(1)
+        return true
+    }
+    let words = p.rest[1..end].clone()
+    p.take(end + 1)
+    p.set_look(p.theme.code.clone())
+    for piece in letters_of(words) { p.put(piece) }
+    p.set_look(p.look())
+    true
+}
+
+/// `**bold**` and `*slanted*`.
+priv fn Painter.emphasis(mut p: Painter, is_all: bool) -> bool {
+    if p.rest.len() == 1 && !is_all { return false }
+    let mark = if p.rest.starts_with("**") { "**" } else { "*" }
+    let is_open = if mark.len() == 2 { p.is_bold } else { p.is_italic }
+    if !is_open {
+        let (end, is_known) = p.partner(mark, mark.len(), is_all)
+        if !is_known { return false }
+        let is_before_word = p.rest.len() > mark.len() && p.rest.byte(mark.len()) != ' '
+        if end == 0 || !is_before_word || p.rest.byte(end - 1) == ' ' {
+            p.put(mark)
+            p.take(mark.len())
+            return true
+        }
+    }
+    if mark.len() == 2 { p.is_bold = !is_open } else { p.is_italic = !is_open }
+    p.take(mark.len())
+    p.set_look(p.look())
+    true
+}
+
+/// `[words](address)`. The address is always shown, as nobody should have to guess where a link leads.
+priv fn Painter.link(mut p: Painter, is_all: bool) -> bool {
+    let line = p.rest[0..p.rest.find("\n") ?? p.rest.len()].clone()
+    let is_whole = is_all || line.len() < p.rest.len()
+    let middle = line.find("](") ?? 0
+    let end = if middle == 0 { 0 } else { line.find_from(")", middle) ?? 0 }
+    if end == 0 && !is_whole && line.len() < 300 { return false }
+    if end == 0 {
+        p.put("[")
+        p.take(1)
+        return true
+    }
+    let words = line[1..middle].clone()
+    let address = line[middle + 2..end].clone()
+    p.take(end + 1)
+    let shown = if words.replace("`", "") == address { address } else { "$words ($address)" }
+    p.rest = "$shown${p.rest}"
+    // What was in brackets does not begin another link, or this would go on forever.
+    if shown.starts_with("[") {
+        p.put("[")
+        p.take(1)
+    }
+    true
+}
+
+/// Where the partner of a mark is in this line, or 0 when it has none. The second part says whether that is
+/// known already.
+priv fn Painter.partner(p: Painter, mark: str, from: u64, is_all: bool) -> (u64, bool) {
+    let line_end = p.rest.find("\n") ?? p.rest.len()
+    let is_whole = is_all || line_end < p.rest.len()
+    let found = p.rest[0..line_end].find_from(mark, std.num.min(from, line_end)) ?? 0
+    // The second star of two may not have come yet.
+    if found > 0 && !(mark == "*" && found + 1 == p.rest.len() && !is_all) { return (found, true) }
+    (0, is_whole)
+}
+
+priv fn Painter.take(mut p: Painter, bytes: u64) { p.rest = p.rest[bytes..].clone() }
+
+/// How letters look right now.
+priv fn Painter.look(p: Painter) -> str {
+    let bold = if p.is_bold { p.theme.strong.clone() } else { "" }
+    let italic = if p.is_italic { p.theme.italic.clone() } else { "" }
+    "${p.base}$bold$italic"
+}
+
+priv fn Painter.set_look(mut p: Painter, look: str) { p.word.push("${p.theme.plain}$look") }
+
+priv fn Painter.put(mut p: Painter, letter: str) {
+    p.word.push(letter)
+    p.word_width += width_of(letter)
+}
+
+/// Writes the word, on the next line when there is no room for it here.
+priv fn Painter.end_word(mut p: Painter, mut out: str) {
+    let space: u64 = if p.has_space && p.column > p.indent { 1 } else { 0 }
+    if p.word_width == 0 {
+        out.push(p.word)
+        p.word = ""
+        return
+    }
+    if p.column + space + p.word_width > p.width && p.column > p.indent {
+        out.push("\n${" ".repeat(p.indent)}")
+        p.column = p.indent
+    } else {
+        out.push(" ".repeat(space))
+        p.column += space
+    }
+    out.push(p.word)
+    p.column += p.word_width
+    p.word = ""
+    p.word_width = 0
+    p.has_space = false
+}
+
+priv fn letters_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let next = std.text.next_grapheme(text, at)
+        out.push(text[at..next].clone())
+        at = next
+    }
+    out
+}
+
+/// The lines that began with a bar: a table, or else what they are.
+priv fn Painter.table_or_text(mut p: Painter) -> str {
+    if p.table.is_empty() { return "" }
+    let rows = [ cells_of(line) for line in p.table ]
+    let lines = std.text.join(p.table, "\n")
+    p.table = []
+    if rows.len() < 2 || !is_divider(rows[1]) { return "$lines\n" }
+    let body: Vec<Vec<str>> = [rows[0].clone()]
+    for row in rows[2..] { body.push(row.clone()) }
+    table_of(p.theme, body, p.width)
+}
+
+/// The cells of a line. A bar in code or behind a backslash divides nothing.
+priv fn cells_of(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cell = ""
+    let is_code = false
+    let text = line.trim()
+    for i in 1..text.len() {
+        let byte = text.byte(i)
+        if byte == '`' { is_code = !is_code }
+        if byte == '|' && !is_code && text.byte(i - 1) != '\\' {
+            out.push(cell.trim())
+            cell = ""
+        } else if text.is_char_boundary(i) {
+            let end = i + 1
+            while !text.is_char_boundary(end) { end += 1 }
+            cell.push(text[i..end])
+        }
+    }
+    if !cell.trim().is_empty() { out.push(cell.trim()) }
+    out
+}
+
+/// Whether a row is the line below the head of a table.
+priv fn is_divider(row: Vec<str>) -> bool {
+    if row.is_empty() { return false }
+    for cell in row {
+        if cell.is_empty() || !cell.replace("-", "").replace(":", "").is_empty() { return false }
+    }
+    true
+}
+
+/// Rows in columns, the first one as the head. Cells that are too wide go on in the next line.
+priv fn table_of(theme: Theme, rows: Vec<Vec<str>>, width: u64) -> str {
+    let widths = widths_for(rows, width)
+    let out = ""
+    for i in 0..rows.len() {
+        let cells: Vec<Vec<str>> = []
+        for c in 0..widths.len() {
+            let text = if c < rows[i].len() { rows[i][c].clone() } else { "" }
+            cells.push(wrapped(theme, text, widths[c], i == 0))
+        }
+        let height: u64 = 0
+        for cell in cells { height = std.num.max(height, cell.len()) }
+        for y in 0..height {
+            let line = ""
+            for c in 0..cells.len() {
+                let part = if y < cells[c].len() { cells[c][y].clone() } else { "" }
+                let missing = widths[c] - std.num.min(widths[c], width_of(plain_of(part)))
+                line.push(part)
+                if c + 1 < cells.len() { line.push(" ".repeat(missing + COLUMN_GAP)) }
+            }
+            out.push("$line\n")
+        }
+        if i == 0 {
+            let all: u64 = 0
+            for one in widths { all += one }
+            out.push("${theme.quiet}${"─".repeat(all + COLUMN_GAP * (widths.len() - 1))}${theme.plain}\n")
+        }
+    }
+    out
+}
+
+/// How wide the columns are: as wide as what is in them, or less when that is too much for the screen.
+priv fn widths_for(rows: Vec<Vec<str>>, width: u64) -> Vec<u64> {
+    let widths: Vec<u64> = []
+    for row in rows {
+        for c in 0..row.len() {
+            if c == widths.len() { widths.push(1) }
+            widths[c] = std.num.max(widths[c], width_of(plain_of(painted(Theme.none(), row[c], 10_000))))
+        }
+    }
+    let gaps = COLUMN_GAP * (std.num.max(widths.len(), 1) - 1)
+    loop () {
+        let all = gaps
+        let widest: u64 = 0
+        for c in 0..widths.len() {
+            all += widths[c]
+            if widths[c] > widths[widest] { widest = c }
+        }
+        if all <= width || widths.is_empty() || widths[widest] <= NARROWEST { return widths }
+        widths[widest] -= 1
+        continue()
+    }
+}
+
+/// A cell in lines of this width, each of which looks right on its own.
+priv fn wrapped(theme: Theme, text: str, width: u64, is_head: bool) -> Vec<str> {
+    let p = Painter { theme: theme.clone(), width, is_line_start: false, lexer: syntax.start("") }
+    if is_head { p.base = theme.strong.clone() }
+    p.word.push(p.base)
+    let shown = p.add(text)
+    shown.push(p.finish())
+    let look = ""
+    let out: Vec<str> = []
+    for line in shown.lines() {
+        out.push("$look$line${theme.plain}")
+        let start = line.rfind("\x1b[") ?? 0
+        if line.contains("\x1b[") { look = line[start..(line.find_from("m", start) ?? start) + 1].clone() }
+    }
+    out
+}
+
+/// Without what gives it a look.
+priv fn plain_of(text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let start = text.find_from("\x1b[", at) ?? text.len()
+        out.push(text[at..start])
+        at = if start == text.len() { start } else { (text.find_from("m", start) ?? text.len() - 1) + 1 }
+    }
+    out
+}

@@ -1,0 +1,6 @@
+/// Gives agents for the terminal the same small tasks, and checks what they did.
+Package {
+    name: "exam"
+    version: "0.1.0-dev"
+    entry: "exam.main"
+}

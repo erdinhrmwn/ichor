@@ -1,0 +1,60 @@
+namespace ichor
+
+priv fn pressed(move menu: Menu, keys: [Key]) -> Choice {
+    let choice: Choice = .Open
+    for key in keys { choice = menu.press(key) }
+    choice
+}
+
+priv fn models() -> Menu { Menu.with_search(["Opus", "Haiku", "opus-mini"], "Haiku") }
+
+test "Enter takes the marked name, and the arrows move the mark around" {
+    assert pressed(models(), [.Enter]) == .Chosen(1)
+    assert pressed(models(), [.Down, .Enter]) == .Chosen(2)
+    assert pressed(models(), [.Down, .Down, .Enter]) == .Chosen(0)
+    assert pressed(models(), [.Home, .Up, .Enter]) == .Chosen(2)
+    assert pressed(models(), [.Down]) == .Open
+}
+
+test "typing narrows the list down" {
+    assert pressed(models(), [.Text("O"), .Text("P"), .Down, .Enter]) == .Chosen(2)
+    assert pressed(models(), [.Text("x"), .Enter]) == .Open
+    assert pressed(models(), [.Text("x"), .Down, .Backspace, .Enter]) == .Chosen(0)
+    assert pressed(models(), [.Text("x"), .Cancel]) == .Open
+    assert pressed(models(), [.Cancel]) == .Nothing
+}
+
+test "commands give way to words that are none" {
+    let menu = Menu.with_abouts(["/new", "/model"], ["", ""])
+    menu.is_only_help = true
+    assert menu.press(.Text("e")) == .Open
+    assert menu.press(.Text("t")) == .Nothing && menu.part == "et"
+}
+
+test "a letter chooses at once, and other letters do nothing" {
+    let answers = ["yes", "always", "no"]
+    assert pressed(Menu.with_letters(answers, ["y", "a", "n"]), [.Text("N")]) == .Chosen(2)
+    assert pressed(Menu.with_letters(answers, ["y", "a", "n"]), [.Text("x")]) == .Open
+    assert pressed(Menu.with_letters(answers, ["y", "a", "n"]), [.Enter]) == .Chosen(0)
+    assert pressed(Menu.with_letters(answers, ["y", "a", "n"]), [.Leave]) == .Nothing
+}
+
+test "a question can have its no marked" {
+    let menu = Menu.with_letters(["yes", "no"], ["y", "n"])
+    menu.mark_last()
+    assert menu.press(.Enter) == .Chosen(1)
+}
+
+test "a menu shows the part around the mark, in rows that fit" {
+    let names = [ "a-model-with-the-number-$i" for i in 0..30 ]
+    let menu = Menu.with_search(names, "a-model-with-the-number-15")
+    let rows = menu.rows(Theme.none(), "model?", "choose one of these models", 24, 6)
+    assert std.text.join(rows, "\n") == """
+        model?  choose one of t…
+                a-model-with-th…
+                a-model-with-th…
+              › a-model-with-th…
+                a-model-with-th…
+                26 more
+        """.trim_end()
+}

@@ -1,0 +1,54 @@
+/// Files that the person names with an `@` before them. The model gets to read them at once.
+namespace ichor
+
+/// The paths that are named in a text, each of them once. One with spaces stands in quotes.
+priv fn mentions_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    while (try text.find_from("@", from)).ok() is .Some(at) {
+        from = at + 1
+        if !begins_mention(text, at) || from == text.len() { continue }
+        let is_quoted = text.byte(from) == '"'
+        let start = if is_quoted { from + 1 } else { from }
+        let end = start
+        while end < text.len() && !ends_mention(text.byte(end), is_quoted) { end += 1 }
+        let path = text[start..end].clone()
+        // What ends a sentence does not belong to the path.
+        while !is_quoted && !path.is_empty() && ".,;:!?)".contains(path[path.len() - 1..]) {
+            path = path[0..path.floor_char_boundary(path.len() - 1)].clone()
+        }
+        if !path.is_empty() && !out.contains(path) { out.push(path) }
+    }
+    out
+}
+
+/// Whether an `@` here begins a path, and is not in the middle of an address.
+priv fn begins_mention(text: str, at: u64) -> bool {
+    at == 0 || std.text.is_ascii_space(text.byte(at - 1)) || text.byte(at - 1) == '('
+}
+
+priv fn ends_mention(byte: u8, is_quoted: bool) -> bool {
+    if is_quoted { byte == '"' } else { std.text.is_ascii_space(byte) }
+}
+
+/// A path as it is written into a text.
+priv fn mention_of(path: str) -> str { if path.contains(" ") { "@\"$path\" " } else { "@$path " } }
+
+/// Reads what a text names. Files that are not there, or that no tool may read, are left out: then the words
+/// are only words.
+pub fn Session.read_mentions(mut s: Session, text: str) -> str
+    needs { Person, std.sys.Fs, std.sys.Process, std.sys.Env }
+{
+    let out = ""
+    for path in mentions_in(text) {
+        let file = try read_file(s.folder, ReadArguments { path: path.clone() })
+        let folder = ListArguments { folder: path.clone() }
+        let found = if file.is_ok() { file } else { try list_files(s.folder, folder) }
+        if found is .Ok(content) {
+            out.push("\n\nThis is in $path:\n\n$content")
+            Person.tell(.Uses { tool: .ReadFile, about: path.clone() })
+            s.has_seen(path)
+        }
+    }
+    out.trim()
+}

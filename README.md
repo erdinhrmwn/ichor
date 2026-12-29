@@ -1,0 +1,83 @@
+# Ichor
+
+A coding agent for the terminal, in pure [Blood](https://blood-lang.org). It reads your project, changes files and runs commands to solve a task, with any
+model behind a server that is compatible with OpenAI.
+
+**It asks before it changes a file or runs a command.** The program sees to that, and not the model.
+
+> Early, and only for macOS.
+
+## Begin
+
+You need macOS 15 or later on an Apple chip, and a key for a server that is compatible with OpenAI.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.sh | sh
+```
+
+That puts it into `~/.local/bin`. Run it again to update.
+
+Then start it in the folder of a project:
+
+```bash
+ichor "The test for prices fails. Find out why and fix it."
+```
+
+The first time it asks for the address of your server and the key, which it keeps in the keychain of macOS. Then it lists the models of that server and asks which one to use. The model has to support tool calling.
+
+## Read on
+
+| | |
+|---|---|
+| [Get started](docs/start.md) | installing, settings, and what to do when something goes wrong |
+| [Everyday use](docs/use.md) | questions, modes, checks, commands and keys |
+| [Safety](docs/safety.md) | what needs your yes, and what Ichor does not protect you from |
+| [Skills and tool servers](docs/extend.md) | teaching it something new |
+| [The exam](exam/README.md) | ten tasks to try it with a real model, also beside other agents |
+
+The same pages as a website: see [site](site/README.md).
+
+## Work on it
+
+With [Blood](https://github.com/anomalyco/blood) 0.0.26:
+
+```bash
+blood check && blood lint && blood test
+blood build ichor.main -o ichor
+```
+
+`tools/release.sh` checks everything and packs the files of a release into `dist/`. To install those instead of the latest release:
+
+```bash
+ICHOR_FROM="file://$PWD/dist" ./install.sh
+```
+
+| File in `src/` | |
+|---|---|
+| `session.blood` | one agent at work, with a conversation, tools, rights and limits of its own |
+| `message.blood`, `model.blood` | the format of the messages, and the way to the server, by curl |
+| `tool.blood` | the tools as the model sees them |
+| `files.blood`, `find.blood`, `shell.blood` | what the tools do |
+| `guard.blood` | which files are allowed |
+| `voice.blood`, `card.blood` | what goes on while it works, and cards for changes and commands |
+| `markdown.blood` | answers in Markdown, as a terminal can show them |
+| `mention.blood`, `settings.blood` | files named with `@`, and what is shown |
+| `stop.blood` | Ctrl-C while it works |
+| `person.blood`, `terminal.blood`, `theme.blood` | who is asked, and how it looks |
+| `stream.blood` | answers that come in pieces |
+| `editor.blood`, `keyboard.blood`, `menu.blood` | the line to write in, the keys, and the lists to choose from |
+| `conversation.blood`, `command.blood` | one task after the other, and the commands between them |
+| `record.blood` | conversations that are kept |
+| `mode.blood` | how much is done without asking |
+| `helper.blood` | agents that look something up for another one |
+| `skill.blood`, `outer.blood` | skills, and servers for tools |
+| `checks.blood`, `project.blood` | how a project is checked, and what is allowed in it |
+| `choice.blood` | which model, and remembering that in `~/.config/ichor/models.json` |
+| `setup.blood` | asking for the server and its key, and keeping them |
+| `main.blood` | what it needs to begin |
+
+The tests answer in place of a server, so they cost nothing and need no key.
+
+## License
+
+[MIT](LICENSE). The program also holds parts of Blood and its library. Their terms are in every download.

@@ -1,0 +1,211 @@
+/// A list to choose from with the arrows and Enter. Nothing here needs a terminal but `choose`.
+namespace ichor
+
+/// Names, one of which is marked.
+pub struct Menu {
+    priv names: Vec<str>
+    /// More about each of the names, or nothing for any.
+    priv abouts: Vec<str>
+    /// A letter for each of the names that chooses it at once. Without letters, typing narrows the list down.
+    priv letters: Vec<str>
+    priv part: str = ""
+    /// Whether the person may also write something else. It ends as soon as no name fits.
+    pub is_only_help: bool = false
+    /// Which of the names that are left is marked.
+    priv at: u64 = 0
+}
+
+/// What a key did to a menu.
+@derive(Copy, Eq, Show)
+pub enum Choice {
+    /// Nothing is chosen yet.
+    Open
+    /// The name with this number.
+    Chosen(u64)
+    /// The person wants none of them.
+    Nothing
+}
+
+/// Names that are chosen by a letter, too.
+pub fn Menu.with_letters(names: [str], letters: [str]) -> Menu {
+    Menu { names: names.to_vec(), abouts: [], letters: letters.to_vec() }
+}
+
+/// Names that can be narrowed down by typing, with more about each of them.
+pub fn Menu.with_abouts(names: [str], abouts: [str]) -> Menu {
+    Menu { names: names.to_vec(), abouts: abouts.to_vec(), letters: [] }
+}
+
+/// Names that can be narrowed down by typing, with one of them marked.
+pub fn Menu.with_search(names: [str], marked: str) -> Menu {
+    let at: u64 = 0
+    for i in 0..names.len() {
+        if names[i] == marked { at = i }
+    }
+    Menu { names: names.to_vec(), abouts: [], letters: [], at }
+}
+
+/// Marks the last name, for a question where Enter should be no yes.
+pub fn Menu.mark_last(mut m: Menu) { m.at = std.num.max(m.names.len(), 1) - 1 }
+
+/// The numbers of the names that are left, the best ones first.
+priv fn Menu.found(m: Menu) -> Vec<u64> {
+    if m.part.is_empty() { return [ i for i in 0..m.names.len() ] }
+    let matcher = fuzzy.Matcher.new(.Insensitive)
+    [ one.index for one in matcher.rank_lines(m.part, m.names, 0, .Fuzzy) ]
+}
+
+/// Does what a key asks for.
+pub fn Menu.press(mut m: Menu, key: Key) -> Choice {
+    let found = m.found()
+    let last = std.num.max(found.len(), 1) - 1
+    match key {
+        .Up => m.at = if m.at == 0 { last } else { m.at - 1 }
+        .Down => m.at = if m.at >= last { 0 } else { m.at + 1 }
+        .Home => m.at = 0
+        .End => m.at = last
+        .Enter => if !found.is_empty() { return .Chosen(found[m.at]) }
+        .Cancel | .Leave => {
+            if m.part.is_empty() { return .Nothing }
+            m.narrow("")
+        }
+        .Backspace => if m.part.is_empty() {
+            if m.is_only_help { return .Nothing }
+        } else {
+            let end = std.text.prev_grapheme(m.part, m.part.len())
+            m.narrow(m.part[0..end].clone())
+        }
+        .Text(words) => {
+            if m.letters.is_empty() {
+                m.narrow("${m.part}${words.replace("\n", "")}")
+                let is_other = m.found().is_empty() || words.contains(" ")
+                return if m.is_only_help && is_other { .Nothing } else { .Open }
+            }
+            for i in 0..m.letters.len() {
+                if m.letters[i] == std.text.lower(words) { return .Chosen(i) }
+            }
+        }
+        _ => {}
+    }
+    .Open
+}
+
+priv fn Menu.narrow(mut m: Menu, part: str) {
+    m.part = part.clone()
+    m.at = 0
+}
+
+/// The rows of a menu, none wider than `width`, and no more than `height` of them.
+pub fn Menu.rows(m: Menu, theme: Theme, title: str, hint: str, width: u64, height: u64) -> Vec<str> {
+    let about = if m.part.is_empty() { hint.clone() } else { m.part.clone() }
+    let look = if m.part.is_empty() { theme.quiet.clone() } else { theme.strong.clone() }
+    let room = std.num.max(width, MARGIN + 2) - MARGIN
+    let heading = "${theme.accent}${in_margin(title)}${theme.plain}"
+    let rows: Vec<str> = ["$heading$look${fitting(about, room)}${theme.plain}"]
+
+    let found = m.found()
+    let most = std.num.max(height, 4) - 2
+    let first: u64 = 0
+    if found.len() > most {
+        let above = std.num.min(m.at, most / 2)
+        first = std.num.min(m.at - above, found.len() - most)
+    }
+    let end = std.num.min(first + most, found.len())
+    for i in first..end {
+        let (name, about) = m.columns(found[i], room)
+        let more = if about.is_empty() { "" } else { "${theme.quiet}$about${theme.plain}" }
+        if i == m.at {
+            rows.push("      ${theme.accent}$SIGN${theme.plain}${theme.strong}$name${theme.plain}$more")
+        } else {
+            rows.push("        $name$more")
+        }
+    }
+    let hidden = found.len() - (end - first)
+    let note = if found.is_empty() { "nothing has that in it" } else { "$hidden more" }
+    if found.is_empty() || hidden > 0 {
+        rows.push("        ${theme.quiet}${fitting(note, room)}${theme.plain}")
+    }
+    rows
+}
+
+/// A name and what is said about it, so that they stand in columns and fit into one row.
+priv fn Menu.columns(m: Menu, number: u64, room: u64) -> (str, str) {
+    if m.abouts.is_empty() { return (fitting(m.names[number], room), "") }
+    let left = room - std.num.min(room, widest_of(m.abouts) + GAP)
+    let wide = std.num.min(widest_of(m.names), std.num.max(left, room / 2))
+    let name = fitting(m.names[number], wide)
+    let missing = wide + GAP - std.num.min(width_of(name), wide)
+    std.text.push_pad_end(mut name, "", missing, std.text.Char(' '))
+    (name, fitting(m.abouts[number], room - std.num.min(room, wide + GAP)))
+}
+
+priv fn widest_of(texts: Vec<str>) -> u64 {
+    let widest: u64 = 0
+    for text in texts { widest = std.num.max(widest, width_of(text)) }
+    widest
+}
+
+/// How many columns a text takes on the screen.
+priv fn width_of(text: str) -> u64 {
+    let width: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let next = std.text.next_grapheme(text, at)
+        width += std.text.grapheme_width(text[at..next])
+        at = next
+    }
+    width
+}
+
+/// Space between two columns.
+priv const GAP: u64 = 3
+
+/// As much of a text as fits into one row.
+priv fn fitting(text: str, width: u64) -> str {
+    let out = ""
+    let used: u64 = 0
+    let at: u64 = 0
+    let shown = visible(text.replace("\n", " ").replace("\t", " "))
+    while at < shown.len() {
+        let next = std.text.next_grapheme(shown, at)
+        let letter: str = shown[at..next]
+        used += std.text.grapheme_width(letter)
+        if used >= width && next < shown.len() { return "$out…" }
+        out.push(letter)
+        at = next
+    }
+    out
+}
+
+/// Lets the person choose, and takes the menu away again. Nothing when they want none of it, or when there is
+/// no terminal to ask at.
+priv fn choose(theme: Theme, title: str, hint: str, move menu: Menu) -> Option<u64>
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty }
+{
+    let keyboard = Keyboard.open() catch { std.sys.IoError { .. } => return .None }
+    let chosen = choose_at(keyboard, theme, title, hint, mut menu)
+    Keyboard.close(move keyboard)
+    chosen
+}
+
+/// The same, with the keyboard in hand already.
+priv fn choose_at(keyboard: Keyboard, theme: Theme, title: str, hint: str, mut menu: Menu) -> Option<u64>
+    needs { std.sys.Stdio, std.sys.Tty }
+{
+    say("\x1b[?25l")
+    let below: u64 = 0
+    let choice: Choice = .Open
+    while choice == .Open {
+        let (columns, height) = keyboard.size()
+        let most = std.num.min(height, MENU_ROWS)
+        let rows = menu.rows(theme, title, hint, columns - 1, most)
+        say("${up(below)}\r\x1b[J${std.text.join(rows, "\r\n")}")
+        below = rows.len() - 1
+        choice = menu.press(read_key() ?? .Leave)
+    }
+    say("${up(below)}\r\x1b[J\x1b[?25h")
+    if choice is .Chosen(number) { .Some(number) } else { .None }
+}
+
+/// A menu takes no more rows than this.
+priv const MENU_ROWS: u64 = 14

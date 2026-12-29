@@ -1,0 +1,346 @@
+/// The exam: small tasks in folders, agents that work on copies of them, and scripts that check the result.
+namespace exam
+
+priv const HELP: str = """
+    Gives agents for the terminal the same small tasks, and checks what they did.
+
+    Usage: exam check                          Proves the tasks themselves. Takes no agent and no tokens.
+           exam run AGENT --model NAME [...]   Lets an agent work. This takes tokens, which you pay for.
+           exam table                          Puts all results side by side.
+
+    For run:
+      --only TASK    One task instead of all.
+      --times N      Each task so often, as agents do not do the same every time.
+
+    Agents are named in agents.json. The results are kept in results/.
+    """
+
+/// Seconds that an agent has for a task, and that a check may take.
+priv const WORK_TIME: u64 = 600
+priv const CHECK_TIME: u64 = 120
+priv const SECOND: u64 = 1_000_000_000
+priv const MOST_OUTPUT: u64 = 20_000_000
+/// Files are the same for everybody, so nobody sees the answers: these stay behind.
+priv const WORK_PLACE: str = "/tmp/agent-exam"
+
+@derive(std.Json)
+priv struct Agent { command: Vec<str>, tokens: str = "" }
+
+/// What came of one task.
+@derive(std.Json)
+priv struct Result { task: str, is_passed: bool, seconds: u64, tokens: u64 = 0, folder: str }
+
+@derive(std.Json)
+priv struct Results { agent: str, model: str, began: i64, results: Vec<Result> }
+
+/// Why the exam cannot go on.
+priv struct Problem { why: str }
+
+/// Settings of a run.
+priv struct Run { agent: str, model: str, only: str, times: u64 }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let name = if args.is_empty() { "" } else { args[0].clone() }
+        let done = try {
+            match name {
+                "check" => prove_tasks()?
+                "run" => run_agent(run_from(args)?)?
+                "table" => show_table()?
+                _ => {
+                    say("$HELP\n")
+                    if name == "--help" { 0 } else { 2 }
+                }
+            }
+        }
+        match done {
+            .Ok(status) => status
+            .Err(Problem { why }) => {
+                std.sys.Stdio.eprintln("exam: $why")
+                2
+            }
+        }
+    }
+}
+
+priv fn run_from(args: Vec<str>) -> Run fails { Problem } {
+    if args.len() < 2 { fail Problem { why: "name an agent of agents.json: see --help" } }
+    let run = Run { agent: args[1].clone(), model: "", only: "", times: 1 }
+    for i in 2..args.len() {
+        if i % 2 == 1 { continue }
+        if i + 1 == args.len() { fail Problem { why: "${args[i]} needs a value" } }
+        let value = args[i + 1].clone()
+        match args[i] {
+            "--model" => run.model = value
+            "--only" => run.only = value
+            "--times" => run.times = std.num.parse_u64(value) ?? 0
+            _ => fail Problem { why: "there is no option ${args[i]}: see --help" }
+        }
+    }
+    if run.times == 0 { fail Problem { why: "--times needs a number above 0" } }
+    run
+}
+
+/// Each task has to fail untouched, and to pass with its solution.
+priv fn prove_tasks() -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock }
+    fails { Problem }
+{
+    let is_good = true
+    for task in all_tasks()? {
+        let untouched = prepare(task)?
+        let solved = prepare(task)?
+        copy(folder_of(task, "solution"), solved)?
+        let fails_first = !is_passed(task, untouched)?
+        let passes_then = is_passed(task, solved)?
+        say("${sign(fails_first && passes_then)} $task\n")
+        if !fails_first { say("  passes although nothing was done: $untouched\n") }
+        if !passes_then { say("  fails with its solution: $solved/check.log\n") }
+        is_good = is_good && fails_first && passes_then
+    }
+    if is_good { 0 } else { 1 }
+}
+
+priv fn run_agent(run: Run) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock }
+    fails { Problem }
+{
+    let agent = agent_named(run.agent)?
+    let wants_model = agent.command.contains("{model}")
+    if wants_model && run.model.is_empty() { fail Problem { why: "name the model with --model" } }
+
+    // Exact enough that no two runs write to the same file.
+    let began = std.time.wall_ns() / 1_000_000
+    let all = Results { agent: run.agent.clone(), model: run.model.clone(), began, results: [] }
+    for task in all_tasks()? {
+        if !run.only.is_empty() && task != run.only { continue }
+        for _ in 0..run.times {
+            let result = work_on(agent, run, task)?
+            let tokens = if result.tokens == 0 { "" } else { "  ${result.tokens} tokens" }
+            let start = "${sign(result.is_passed)} ${padded(task, 10)}"
+            say("$start ${result.seconds} s$tokens  ${result.folder}\n")
+            all.results.push(result)
+            // After each, so that nothing that was paid for is lost.
+            save(all)?
+        }
+    }
+    if all.results.is_empty() { fail Problem { why: "there is no task ${run.only}" } }
+    say("\n${summary_of(all.results)}\n")
+    0
+}
+
+/// Lets an agent work on a copy of a task, and checks that.
+priv fn work_on(agent: Agent, run: Run, task: str) -> Result
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
+    fails { Problem }
+{
+    let folder = prepare(task)?
+    let words = read(folder_of(task, "task.md"))?.trim()
+    let filled: Vec<str> = []
+    for part in agent.command {
+        // The task last, so that nothing in it is filled in.
+        filled.push(part.replace("{root}", root()?).replace("{model}", run.model).replace("{task}", words))
+    }
+    let command = std.sys.command(filled[0])
+    for part in filled[1..] { std.sys.arg(mut command, part) }
+    command.cwd = folder.clone()
+    command.env = .Some(environment_for(run.agent))
+    command.stderr = .MergeStdout
+
+    let start = std.sys.Clock.now()
+    let output = output_of(command, WORK_TIME)?
+    let seconds = (std.sys.Clock.now() - start) / SECOND
+    write("$folder.log", output)?
+    let tokens = tokens_in(agent.tokens, output)
+    Result { task: task.clone(), is_passed: is_passed(task, folder)?, seconds, tokens, folder }
+}
+
+/// The key of Ichor is only for Ichor.
+priv fn environment_for(agent: str) -> Vec<str> needs { std.sys.Env } {
+    let is_ichor = agent.starts_with("ichor")
+    [ "$name=$value" for (name, value) in std.sys.Env.vars() if is_ichor || !name.starts_with("ICHOR_") ]
+}
+
+/// What a program writes until it ends, or until its time is over.
+priv fn output_of(command: std.sys.Command, seconds: u64) -> str needs { std.sys.Process } fails { Problem } {
+    let timed = command.clone()
+    timed.timeout_ns = seconds * SECOND
+    let done = std.sys.run_bytes(timed, MOST_OUTPUT) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => return "(stopped after $seconds seconds)"
+        std.sys.IoError { kind, .. } => fail Problem { why: "${command.program} does not start: $kind" }
+    }
+    std.text.from_utf8_lossy(done.stdout)
+}
+
+/// How many tokens an agent took, for those whose output is known.
+priv fn tokens_in(kind: str, output: str) -> u64 {
+    if kind == "ichor" {
+        let start = output.rfind("tokens  ") ?? output.len()
+        if start == output.len() { return 0 }
+        let rest = output[start + "tokens  ".len()..].clone()
+        return std.num.parse_u64(rest.split(" ")[0]) ?? 0
+    }
+    if kind != "claude" { return 0 }
+    let parsed = (try std.json.Value.parse(output.trim())).ok()
+    let .Some(all) = parsed else { return 0 }
+    let .Some(usage) = all.get_view("usage") else { return 0 }
+    let sum: u64 = 0
+    for name in ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"] {
+        if usage.get_view(name) is .Some(value) { sum += value.as_u64() ?? 0 }
+    }
+    sum
+}
+
+/// A new copy of the files of a task.
+priv fn prepare(task: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem } {
+    let folder = "$WORK_PLACE/${std.time.wall_ns()}/$task"
+    make_folder(folder)?
+    copy(folder_of(task, "files"), folder)?
+    let setup = folder_of(task, "setup.sh")
+    if std.sys.Fs.exists(setup) ?? false {
+        let command = std.sys.command("/bin/sh")
+        std.sys.arg(mut command, setup)
+        command.cwd = folder.clone()
+        let _ = output_of(command, CHECK_TIME)?
+    }
+    folder
+}
+
+/// Runs the check of a task, with the tests that no agent has seen.
+priv fn is_passed(task: str, folder: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let hidden = folder_of(task, "hidden")
+    if std.sys.Fs.exists(hidden) ?? false { copy(hidden, folder)? }
+    // The status is written down, as the output of a check may be anything.
+    let command = std.sys.command("/bin/sh")
+    let line = "TASK=\"$$1\" /bin/sh \"$$1/check.sh\" > check.log 2>&1; echo $$?"
+    for part in ["-c", line, "check", place_of(task)] { std.sys.arg(mut command, part) }
+    command.cwd = folder.clone()
+    output_of(command, CHECK_TIME)?.trim() == "0"
+}
+
+priv fn agent_named(name: str) -> Agent needs { std.sys.Fs } fails { Problem } {
+    let text = read("agents.json")?
+    let all = std.json.decode<Map<str, Agent>>(text) catch {
+        std.json.Bad { .. } => fail Problem { why: "agents.json cannot be read" }
+    }
+    let .Some(agent) = all.get_cloned(name) else { fail Problem { why: "agents.json has no $name" } }
+    if agent.command.is_empty() { fail Problem { why: "$name has no command" } }
+    agent
+}
+
+priv fn all_tasks() -> Vec<str> needs { std.sys.Fs } fails { Problem } {
+    let entries = std.sys.Fs.list("tasks") catch {
+        std.sys.IoError { .. } => fail Problem { why: "start it in the folder exam" }
+    }
+    let names = [ entry.name.clone() for entry in entries if entry.kind == .Dir ]
+    names.sort()
+    names
+}
+
+/// Where a part of a task is, as a full path.
+priv fn folder_of(task: str, part: str) -> str needs { std.sys.Fs } {
+    "${place_of(task)}/$part"
+}
+
+priv fn place_of(task: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve("tasks/$task") ?? "tasks/$task" }
+
+priv fn root() -> str needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.resolve("..") catch {
+        std.sys.IoError { kind, .. } => fail Problem { why: "no folder: $kind" }
+    }
+}
+
+priv fn save(all: Results) needs { std.sys.Fs } fails { Problem } {
+    make_folder("results")?
+    write("results/${all.agent}-${all.began}.json", std.json.encode_pretty(all))?
+}
+
+/// All results: a row for each task, a column for each agent with its model.
+priv fn show_table() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    let entries = std.sys.Fs.list("results") ?? []
+    let files = [ one.name.clone() for one in entries if one.name.ends_with(".json") ]
+    files.sort()
+    let names: Vec<str> = []
+    let columns: Vec<Vec<Result>> = []
+    for file in files {
+        let text = read("results/$file")?
+        let all = std.json.decode<Results>(text) catch {
+            std.json.Bad { .. } => fail Problem { why: "results/$file cannot be read" }
+        }
+        let name = if all.model.is_empty() { all.agent } else { "${all.agent} ${all.model}" }
+        let at = names.len()
+        for i in 0..names.len() {
+            if names[i] == name { at = i }
+        }
+        if at == names.len() {
+            names.push(name)
+            columns.push([])
+        }
+        for result in all.results { columns[at].push(result.clone()) }
+    }
+    if names.is_empty() { fail Problem { why: "there are no results yet: see --help" } }
+
+    say("| Task | ${std.text.join(names, " | ")} |\n|---|${"---|".repeat(names.len())}\n")
+    for task in all_tasks()? {
+        let cells: Vec<str> = []
+        for column in columns {
+            cells.push(summary_of([ one.clone() for one in column if one.task == task ]))
+        }
+        say("| $task | ${std.text.join(cells, " | ")} |\n")
+    }
+    let sums = [ "**${summary_of(column)}**" for column in columns ]
+    say("| **all** | ${std.text.join(sums, " | ")} |\n")
+    0
+}
+
+/// How often a task was passed, with the time and the tokens that one try took.
+priv fn summary_of(results: Vec<Result>) -> str {
+    if results.is_empty() { return "-" }
+    let passed: u64 = 0
+    let seconds: u64 = 0
+    let tokens: u64 = 0
+    for one in results {
+        if one.is_passed { passed += 1 }
+        seconds += one.seconds
+        tokens += one.tokens
+    }
+    let count = results.len()
+    let more = if tokens == 0 { "" } else { ", ${tokens / count / 1000}k tokens" }
+    "$passed/$count, ${seconds / count} s$more"
+}
+
+priv fn copy(from: str, to: str) needs { std.sys.Process } fails { Problem } {
+    let command = std.sys.command("/bin/cp")
+    for part in ["-R", "$from/.", to.clone()] { std.sys.arg(mut command, part) }
+    let done = std.sys.Process.run_status(command) catch {
+        std.sys.IoError { kind, .. } => fail Problem { why: "cannot copy $from: $kind" }
+    }
+    if !(done.status is .Code(0)) { fail Problem { why: "cannot copy $from" } }
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.read_text(path) catch { _ => fail Problem { why: "cannot read $path" } }
+}
+
+priv fn write(path: str, text: str) needs { std.sys.Fs } fails { Problem } {
+    std.sys.write_text(path, text) catch {
+        std.sys.IoError { kind, .. } => fail Problem { why: "cannot write $path: $kind" }
+    }
+}
+
+priv fn make_folder(path: str) needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.make_dir_all(path) catch {
+        std.sys.IoError { kind, .. } => fail Problem { why: "cannot make $path: $kind" }
+    }
+}
+
+priv fn sign(is_good: bool) -> str { if is_good { "✓" } else { "✗" } }
+
+priv fn padded(text: str, width: u64) -> str {
+    let out = ""
+    std.text.push_pad_end(mut out, text, width, std.text.Char(' '))
+    out
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) ?? () }

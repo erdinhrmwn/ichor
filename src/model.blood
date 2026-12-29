@@ -1,0 +1,404 @@
+/// Where answers come from. The rest of Ichor asks `Model`, and does not know who is behind it.
+namespace ichor
+
+/// Answers requests. A program or a test says which layer stands behind it.
+pub service Model {
+    /// The next message of the assistant. The person is told its words as they come.
+    fn complete(request: Request) -> Reply fails { ModelError }
+    /// The models that there are.
+    fn offers() -> Vec<Offer> fails { ModelError }
+}
+
+/// A model that a server has.
+@derive(Eq, Show)
+pub struct Offer {
+    pub name: str
+    /// So many tokens a conversation can have, or 0 when the server does not tell.
+    pub room: u64 = 0
+}
+
+/// Why there is no answer. None of these has the key in it.
+@derive(Eq, Show)
+pub enum ModelError {
+    /// The server could not be reached, in the words of curl.
+    Unreachable(str)
+    /// The server said no.
+    Refused { status: u64, why: str }
+    /// The server answered with something that is no answer.
+    Garbled(str)
+    /// The person did not want to wait for it.
+    Stopped
+}
+
+/// For a person.
+priv fn words_of(problem: ModelError) -> str {
+    match problem {
+        .Unreachable(why) => "the server cannot be reached: $why"
+        .Refused { status, why } => "the server said no ($status): $why"
+        .Garbled(why) => "the answer of the server makes no sense: $why"
+        .Stopped => "stopped"
+    }
+}
+
+/// How to reach a server that speaks "chat completions".
+pub struct Server {
+    /// Where all routes begin, such as `https://api.example.com/v1`.
+    priv base: str
+    priv key: str
+}
+
+/// The names of the two settings, in the environment.
+pub const URL_SETTING: str = "ICHOR_ENDPOINT"
+pub const KEY_SETTING: str = "ICHOR_API_KEY"
+
+/// What is wrong with the settings.
+@derive(Eq, Show)
+pub enum SettingError { Missing(str), Wrong { name: str, why: str } }
+
+/// The routes that all these servers share.
+priv const CHAT: str = "/chat/completions"
+priv const MODELS: str = "/models"
+/// Seconds that an answer may take. Large ones take minutes.
+priv const PATIENCE: u64 = 600
+/// Seconds to wait before a busy server is asked again.
+priv const WAITS: [u64; 3] = [2, 5, 15]
+/// Of an answer that is no JSON, this much is shown.
+priv const GLIMPSE: u64 = 300
+
+/// A server at `url`, such as `https://api.example.com/v1`. Only the host is enough where the routes begin
+/// with `/v1`, as they mostly do. The key may be empty for a server on this computer.
+///
+/// Without encryption only a server on this computer is allowed, as the key and the code would be readable on
+/// the way.
+pub fn Server.new(url: str, key: str) -> Server fails { SettingError } {
+    if url.is_empty() { fail .Missing(URL_SETTING) }
+    if !is_plain(url) || url.contains(" ") { fail .Wrong { name: URL_SETTING, why: "is not an address" } }
+    if !is_plain(key) { fail .Wrong { name: KEY_SETTING, why: "has a character that no key has" } }
+    let is_safe = url.starts_with("https://") || is_on_this_computer(url)
+    if !is_safe { fail .Wrong { name: URL_SETTING, why: "has to begin with https://" } }
+    if key.is_empty() && !is_on_this_computer(url) { fail .Missing(KEY_SETTING) }
+
+    let base = without_slash(url)
+    if base.ends_with(CHAT) { base = base[0..base.len() - CHAT.len()].clone() }
+    let host = base.find("://") ?? 0
+    let has_path = base[host + 3..].contains("/")
+    Server { base: if has_path { base } else { "$base/v1" }, key: key.clone() }
+}
+
+/// The name of a server without what every address has, such as `api.example.com`.
+priv fn host_of(address: str) -> str {
+    let start = (address.find("://") ?? 0) + 3
+    let end = address.find_from("/", start) ?? address.len()
+    address[start..end].clone()
+}
+
+priv fn without_slash(url: str) -> str {
+    let end = url.len()
+    while end > 0 && url.byte(end - 1) == '/' { end -= 1 }
+    url[0..end].clone()
+}
+
+/// Asks a server over HTTPS, by way of curl. Blood has TLS of its own, but nobody has audited it yet.
+pub layer Model.Live(move server: Server): Model needs { std.sys.Process, std.sys.Clock, Person, Stop } {
+    fn complete(request: Request) -> Reply fails { ModelError } {
+        let first = try fetch(server, CHAT, body_of(request, true), request.is_told)
+        // Not every server knows how to count the tokens of a stream.
+        let is_too_new = is_not_understood(first)
+        let body = if is_too_new {
+            fetch(server, CHAT, body_of(request, false), request.is_told)?
+        } else {
+            first?
+        }
+        let reply = reply_in(body)?
+        if request.is_told && !is_stream(body) { tell_all(reply.message.words()) }
+        reply
+    }
+    fn offers() -> Vec<Offer> fails { ModelError } { offers_in(fetch(server, MODELS, "", false)?)? }
+}
+
+@derive(std.Json)
+priv struct Wire {
+    model: str
+    messages: Vec<Message>
+    tools: Vec<WireTool>
+    stream: bool
+    @std.Json(omit_empty)
+    stream_options: Option<WireOptions>
+}
+
+@derive(Copy, std.Json)
+priv struct WireOptions { include_usage: bool }
+
+@derive(std.Json)
+priv struct WireTool {
+    @std.Json(rename: "type")
+    kind: str
+    function: WireFunction
+}
+
+@derive(std.Json)
+priv struct WireFunction {
+    name: str
+    description: str
+    @std.Json(raw)
+    parameters: str
+}
+
+@derive(std.Json)
+priv struct WireReply { choices: Vec<WireChoice>, usage: Option<Usage> }
+
+@derive(std.Json)
+priv struct WireChoice { message: Message }
+
+@derive(std.Json)
+priv struct WireModels { data: Vec<WireModel> }
+
+@derive(std.Json)
+priv struct WireModel {
+    id: str
+    // Providers tell how much a model can take under different names, and most do not tell at all.
+    context_length: Option<std.json.Value>
+    context_window: Option<std.json.Value>
+    max_context_length: Option<std.json.Value>
+    max_model_len: Option<std.json.Value>
+    max_input_tokens: Option<std.json.Value>
+}
+
+@derive(std.Json)
+priv struct WireProblem { error: std.json.Value }
+
+/// A request as the server wants it: the answer in pieces, and maybe the number of tokens at its end.
+priv fn body_of(request: Request, is_counted: bool) -> str {
+    let tools: Vec<WireTool> = []
+    for tool in request.tools {
+        let (name, description, parameters) = (tool.name(), tool.about(), tool.schema())
+        let function = WireFunction { name, description, parameters }
+        tools.push(WireTool { kind: "function", function })
+    }
+    let messages = request.messages.clone()
+    for tool in request.outer {
+        let (name, description, parameters) = (tool.shown.clone(), tool.about.clone(), tool.schema.clone())
+        tools.push(WireTool { kind: "function", function: WireFunction { name, description, parameters } })
+    }
+    let stream_options: Option<WireOptions> = .None
+    if is_counted { stream_options = .Some(WireOptions { include_usage: true }) }
+    std.json.encode(Wire { model: request.model.clone(), messages, tools, stream: true, stream_options })
+}
+
+/// What curl is told. It comes through a pipe, as everybody on this computer can read the arguments of a
+/// program. Without a body it only asks.
+priv fn orders_for(server: Server, route: str, body: str) -> str {
+    let lines: Vec<str> = [
+        "url = ${quoted("${server.base}$route")}"
+        "write-out = \"\\n%{http_code}\""
+        "connect-timeout = 20"
+        "max-time = $PATIENCE"
+        "no-buffer"
+        "silent"
+        "show-error"
+    ]
+    if !body.is_empty() {
+        lines.push("header = \"Content-Type: application/json\"")
+        lines.push("data-raw = ${quoted(body)}")
+    }
+    if !server.key.is_empty() { lines.push("header = ${quoted("Authorization: Bearer ${server.key}")}") }
+    std.text.join(lines, "\n")
+}
+
+/// In quotes, as curl reads its settings.
+priv fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// What a server answers on one of its routes. The person sees that it takes time.
+priv fn fetch(server: Server, route: str, body: str, is_told: bool) -> str
+    needs { std.sys.Process, std.sys.Clock, Person, Stop }
+    fails { ModelError }
+{
+    let answered = try fetch_patiently(server, route, body, is_told)
+    Person.tell(.Goes)
+    answered?
+}
+
+/// Asks a busy server again.
+priv fn fetch_patiently(server: Server, route: str, body: str, is_told: bool) -> str
+    needs { std.sys.Process, std.sys.Clock, Person, Stop }
+    fails { ModelError }
+{
+    let asking: Work = if route == MODELS { .AskingForModels } else { .SummingUp }
+    let work = if is_told { Work.Thinking } else { asking }
+    for seconds in WAITS {
+        Person.tell(.Waits(work))
+        match try fetch_once(server, route, body, is_told) {
+            .Ok(answer) => return answer
+            .Err(problem) => if !is_busy(problem) { fail problem.clone() }
+        }
+        Person.tell(.Waits(.Busy))
+        if wait_unless_stopped(seconds) { fail .Stopped }
+    }
+    Person.tell(.Waits(work))
+    fetch_once(server, route, body, is_told)?
+}
+
+/// Whether the server does not know something in the request.
+priv fn is_not_understood(answer: std.Result<str, ModelError>) -> bool {
+    match answer {
+        .Err(problem) => {
+            let is_400 = problem is .Refused { status: 400, .. }
+            let is_422 = problem is .Refused { status: 422, .. }
+            (is_400 || is_422) && !is_too_long(problem)
+        }
+        .Ok(_) => false
+    }
+}
+
+/// Whether it may go well a little later.
+priv fn is_busy(problem: ModelError) -> bool {
+    match problem {
+        .Refused { status, .. } => status == 408 || status == 429 || status >= 500
+        _ => false
+    }
+}
+
+priv fn fetch_once(server: Server, route: str, body: str, is_told: bool) -> str
+    needs { std.sys.Process, Person, Stop }
+    fails { ModelError }
+{
+    let command = std.sys.command("/usr/bin/curl")
+    // Without the settings of the person, which could send the key elsewhere.
+    for word in ["--disable", "--config", "-"] { std.sys.arg(mut command, word) }
+    command.stderr = .Capture
+    let talked = talk_to(command, orders_for(server, route, body), is_told) catch {
+        std.sys.IoError { kind, .. } => fail .Unreachable("curl did not run: $kind")
+    }
+    let .Some((answer, end)) = talked else { fail .Stopped }
+    if !(end.status is .Code(0)) { fail .Unreachable(end.stderr.trim()) }
+    body_in(answer)?
+}
+
+/// Runs a program, and may tell the person what it writes while it still does. Nothing comes back when they
+/// stop it.
+priv fn talk_to(command: std.sys.Command, input: str, is_told: bool) -> Option<(str, std.sys.Output)>
+    needs { std.sys.Process, Person, Stop }
+    fails { std.sys.IoError }
+{
+    let child = std.sys.spawn_stdin(command)?
+    // When it ended before it had read everything, it says why itself.
+    child.write_all(input) ?? ()
+    child.close_stdin()
+
+    let all = std.bytes.Bytes.new()
+    let speech = Speech {}
+    let start: u64 = 0
+    let is_open = true
+    while is_open && !Stop.is_asked() {
+        Person.tell(.Passes)
+        let count = child.read_within(mut all, GLANCE) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
+            std.sys.IoError { .. } => 0
+        }
+        is_open = count > 0
+        let end = std.bytes.find_byte(all.view_of(), start, all.len(), '\n')
+        while end < all.len() {
+            if is_told { speech.hear(std.text.from_utf8_lossy(all.view_of()[start..end])) }
+            start = end + 1
+            end = std.bytes.find_byte(all.view_of(), start, all.len(), '\n')
+        }
+    }
+    speech.stop()
+    if is_open {
+        std.sys.PipeChild.abort(move child)
+        return .None
+    }
+    let end = std.sys.PipeChild.close(move child)?
+    .Some((std.text.from_utf8_lossy(all.view_of()), end))
+}
+
+/// Takes apart what curl wrote: the answer of the server, and its status on the last line.
+priv fn body_in(text: str) -> str fails { ModelError } {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) != '\n' { end -= 1 }
+    let status = std.num.parse_u64(text[end..]) ?? 0
+    let body = text[0..std.num.max(end, 1) - 1].clone()
+    if status < 200 || status > 299 { fail .Refused { status, why: problem_in(body) } }
+    body
+}
+
+priv fn reply_in(body: str) -> Reply fails { ModelError } {
+    if is_stream(body) { return reply_in_stream(body)? }
+    let wire = std.json.decode<WireReply>(body) catch {
+        bad => fail .Garbled("${bad.format()}: ${start_of(body, GLIMPSE)}")
+    }
+    if wire.choices.is_empty() { fail .Garbled("there is no message in it") }
+    Reply { message: wire.choices[0].message.clone(), usage: wire.usage ?? Usage {} }
+}
+
+priv fn offers_in(body: str) -> Vec<Offer> fails { ModelError } {
+    let wire = std.json.decode<WireModels>(body) catch {
+        bad => fail .Garbled("${bad.format()}: ${start_of(body, GLIMPSE)}")
+    }
+    let offers = [ Offer { name: model.id.clone(), room: room_of(model) } for model in wire.data ]
+    offers.sort_by { a, b => a.name.cmp(b.name) }
+    offers
+}
+
+priv fn room_of(model: WireModel) -> u64 {
+    let told: Vec<Option<std.json.Value>> = [
+        model.context_length.clone()
+        model.context_window.clone()
+        model.max_context_length.clone()
+        model.max_model_len.clone()
+        model.max_input_tokens.clone()
+    ]
+    for one in told {
+        if one is .Some(value) {
+            if value.as_u64() is .Some(room) { return room }
+        }
+    }
+    0
+}
+
+/// Whether a server refused a conversation because it is too long for the model.
+priv fn is_too_long(problem: ModelError) -> bool {
+    let .Refused { status, why } = problem else { return false }
+    let words = std.text.lower(why)
+    let is_known = status == 400 || status == 413 || status == 422
+    is_known && SIGNS_OF_LENGTH.any({ sign => words.contains(sign) })
+}
+
+/// How servers say that a conversation is too long. There is no common way.
+priv const SIGNS_OF_LENGTH: [str; 6] = [
+    "context length", "context window", "context_length", "too long", "too many tokens", "maximum context"
+]
+
+/// The words of a server about what went wrong.
+priv fn problem_in(body: str) -> str {
+    let glimpse = start_of(body, GLIMPSE)
+    let problem = std.json.decode<WireProblem>(body) catch { std.json.Bad { .. } => return glimpse }
+    if problem.error.as_str() is .Some(words) { return words }
+    if problem.error.get_view("message") is .Some(message) { return message.as_str() ?? glimpse }
+    glimpse
+}
+
+/// Without line breaks and other characters that mean something to curl.
+priv fn is_plain(text: str) -> bool {
+    for i in 0..text.len() {
+        if text.byte(i) < 32 || text.byte(i) == 127 { return false }
+    }
+    true
+}
+
+priv fn is_on_this_computer(url: str) -> bool {
+    for host in ["http://localhost", "http://127.0.0.1", "http://[::1]"] {
+        if !url.starts_with(host) { continue }
+        let rest: str = url[host.len()..]
+        // Not http://localhost.example.com.
+        if rest.is_empty() || rest.starts_with(":") || rest.starts_with("/") { return true }
+    }
+    false
+}
+
+/// The first bytes of a text, without cutting a letter in two.
+priv fn start_of(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let end = text.floor_char_boundary(most)
+    "${text[0..end]}…"
+}

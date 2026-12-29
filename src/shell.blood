@@ -1,0 +1,197 @@
+/// Running commands. A person has said yes to each of them, and macOS keeps them in their place even so.
+namespace ichor
+
+/// Seconds that a command may take.
+priv const LONGEST_RUN: u64 = 180
+/// A command that writes more than about this is stopped.
+priv const MOST_OUTPUT: u64 = 4_000_000
+/// So much of its output the model gets: the beginning, and twice as much of the end, where errors stand.
+priv const SHOWN_START: u64 = 8_000
+priv const SHOWN_END: u64 = 16_000
+
+/// A variable with one of these in its name is not for commands.
+priv const SECRET_WORDS: [str; 8] = [
+    "TOKEN", "SECRET", "PASSWORD", "API_KEY", "APIKEY", "PRIVATE_KEY", "ACCESS_KEY", "CREDENTIAL"
+]
+
+/// In the home folder: where package managers keep what they have fetched.
+priv const PACKAGE_PLACES: [str; 7] = [
+    ".bun/install/cache", ".npm", ".cargo/registry", ".cargo/git", "Library/pnpm", "go/pkg", ".composer/cache"
+]
+
+/// In the home folder: what holds keys and passwords.
+priv const SECRET_PLACES: [str; 7] = [
+    ".ssh", ".aws", ".gnupg", ".config/gh", ".netrc", ".npmrc", "Library/Keychains"
+]
+
+@derive(std.Json)
+priv struct RunArguments { command: str, internet: bool = false }
+
+priv fn run_command(folder: str, given: RunArguments) -> str
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
+    fails { ToolError }
+{
+    let done = run_timed(folder, given.command, given.internet)?
+    Person.tell(.Ran { output: done.output.clone(), end: done.end.clone(), tenths: done.tenths })
+    "${done.output}\n(${done.end})"
+}
+
+/// What came of a command.
+pub struct Done { pub output: str, pub end: str, pub tenths: u64 }
+
+pub fn Done.is_good(d: Done) -> bool { d.end == "exit status 0" }
+
+/// Runs a command, while the person sees that it takes time.
+priv fn run_timed(folder: str, line: str, internet: bool) -> Done
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
+    fails { ToolError }
+{
+    Person.tell(.Waits(.Running))
+    let start = std.sys.Clock.now()
+    let done = try run_in_sandbox(folder, line, internet)
+    let tenths = (std.sys.Clock.now() - start) / 100_000_000
+    Person.tell(.Goes)
+    let (output, end) = done?
+    Done { output, end, tenths }
+}
+
+/// The output of a command, and how it ended.
+priv fn run_in_sandbox(folder: str, line: str, internet: bool) -> (str, str)
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
+    fails { ToolError }
+{
+    let command = std.sys.command("/usr/bin/sandbox-exec")
+    for word in ["-p", sandbox_for(folder, home(), internet), "/bin/sh", "-c", line.clone()] {
+        std.sys.arg(mut command, word)
+    }
+    command.cwd = folder.clone()
+    command.env = .Some(clean_environment())
+    let how = std.sys.SpawnOptions {
+        stdin: .Null
+        stderr: .MergeStdout
+        own_group: true
+        ..std.sys.SpawnOptions.piped()
+    }
+    let child = std.sys.spawn_io(command, how) catch {
+        std.sys.IoError { kind, .. } => fail ToolError { why: "it did not start: $kind" }
+    }
+
+    let written = std.bytes.Bytes.new()
+    let end = watch(mut child, mut written)
+    if end is .Exited(_) { let_go(move child) } else { std.sys.IoChild.abort(move child) }
+
+    let output = middle_out(std.text.from_utf8_lossy(written.view_of()))
+    match end {
+        .Exited(.Code(code)) => (output, "exit status $code")
+        .Exited(.Signal(number)) => (output, "ended by signal $number")
+        .Exited(.Unknown) => (output, "ended, and nobody knows how")
+        .TooMuch => (output, "stopped as it wrote too much")
+        .TooLong => fail ToolError { why: "it took longer than $LONGEST_RUN seconds and was stopped" }
+        .Stopped => fail ToolError { why: "the person stopped it" }
+    }
+}
+
+/// Why nobody waits for a command any longer.
+@derive(Copy)
+priv enum RunEnd { Exited(std.sys.Exit), Stopped, TooLong, TooMuch }
+
+/// Reads what a command writes until it ends, or has to be ended.
+priv fn watch(mut child: std.sys.IoChild, mut written: std.bytes.Bytes) -> RunEnd
+    needs { std.sys.Clock, Stop, Person }
+{
+    let last = std.sys.Clock.now() + LONGEST_RUN * 1_000_000_000
+    let is_open = true
+    loop () {
+        if Stop.is_asked() { return .Stopped }
+        Person.tell(.Passes)
+        if std.sys.Clock.now() > last { return .TooLong }
+        if written.len() > MOST_OUTPUT { return .TooMuch }
+        if is_open {
+            let is_quiet = false
+            let count = child.read_stdout_within(mut written, GLANCE) catch {
+                std.sys.IoError { kind, .. } => {
+                    is_quiet = kind == .TimedOut
+                    0
+                }
+            }
+            if count > 0 { continue() }
+            is_open = is_quiet
+        }
+        // A program in the background can keep the output open after the command has ended.
+        let patience = if is_open { 0 } else { GLANCE }
+        if (child.wait_within(patience) ?? .Some(.Unknown)) is .Some(exit) {
+            while (child.read_stdout_within(mut written, 0) ?? 0) > 0 {}
+            return .Exited(exit)
+        }
+        continue()
+    }
+}
+
+/// Leaves alone what a command has started in the background, such as a server.
+priv fn let_go(move child: std.sys.IoChild) needs { std.sys.Process } {
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => {}
+        .Err(problem) => {
+            let std.sys.IoDetachError { child: left, .. } = move problem
+            std.sys.IoChild.abort(move left)
+        }
+    }
+}
+
+/// What macOS lets a command do: read what is not secret, write in the project and where programs keep what
+/// they can make again, and reach the internet only when the person allowed that.
+priv fn sandbox_for(folder: str, home: str, internet: bool) -> str {
+    let writable: Vec<str> = [folder.clone(), "/private/tmp", "/private/var/folders", "/dev"]
+    let hidden: Vec<str> = []
+    if !home.is_empty() {
+        for place in [".cache", "Library/Caches"] { writable.push("$home/$place") }
+        for place in SECRET_PLACES { hidden.push("$home/$place") }
+    }
+    let rules: Vec<str> = ["(version 1)", "(allow default)", "(deny file-write*)"]
+    // Package managers keep what they fetch there. Without the internet they only read it.
+    if internet && !home.is_empty() {
+        for place in PACKAGE_PLACES { writable.push("$home/$place") }
+    }
+    for path in writable { rules.push("(allow file-write* (subpath ${quoted(path)}))") }
+    for path in hidden { rules.push("(deny file-read* file-write* (subpath ${quoted(path)}))") }
+    rules.push("(deny file-read* file-write* (regex #\"/\\.env(\\.[^/]*)?$\"))")
+    rules.push("(allow file-read* (regex #\"/\\.env\\.(example|sample)$\"))")
+    // Another program that is started or steered this way would not be in the sandbox.
+    rules.push("(deny lsopen appleevent-send job-creation)")
+    if !internet { rules.push(without_internet(writable)) }
+    std.text.join(rules, "\n")
+}
+
+/// Only this computer can be reached. Tests that start a server of their own still work.
+priv fn without_internet(folders: Vec<str>) -> str {
+    let rules: Vec<str> = [
+        "(deny network*)"
+        // Not by the local address, which every connection has, also one that leads outside.
+        "(allow network-outbound (remote ip \"localhost:*\"))"
+        "(allow network-bind network-inbound (local ip \"*:*\"))"
+        // macOS would fetch things in the name of a command.
+        "(deny mach-lookup (global-name \"com.apple.nsurlsessiond\"))"
+    ]
+    for path in folders { rules.push("(allow network-outbound network-bind (subpath ${quoted(path)}))") }
+    std.text.join(rules, "\n")
+}
+
+/// The environment without the key of the server and whatever else looks like a secret.
+priv fn clean_environment() -> Vec<str> needs { std.sys.Env } {
+    [ "$name=$value" for (name, value) in std.sys.Env.vars() if !is_secret_name(name) ]
+}
+
+priv fn is_secret_name(name: str) -> bool {
+    let big = std.text.upper(name)
+    SECRET_WORDS.any({ word => big.contains(word) })
+}
+
+priv fn home() -> str needs { std.sys.Env } { std.sys.Env.var("HOME") ?? "" }
+
+/// Keeps the beginning and the end of a long text.
+priv fn middle_out(text: str) -> str {
+    if text.len() <= SHOWN_START + SHOWN_END { return text.trim() }
+    let start = text.floor_char_boundary(SHOWN_START)
+    let end = text.floor_char_boundary(text.len() - SHOWN_END)
+    "${text[0..start]}\n(… ${end - start} bytes left out …)\n${text[end..].trim()}"
+}

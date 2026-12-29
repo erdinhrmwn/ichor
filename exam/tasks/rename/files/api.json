@@ -1,0 +1,1 @@
+{ "getUser": { "path": "/users/:id" }, "getTeam": { "path": "/teams/:id" } }
