@@ -1,4 +1,4 @@
-/// Running commands. A person has said yes to each of them, and macOS keeps them in their place even so.
+/// Running commands. A person has said yes to each of them, and a sandbox keeps them in their place even so.
 namespace ichor
 
 /// Seconds that a command may take.
@@ -14,21 +14,11 @@ priv const SECRET_WORDS: [str; 8] = [
     "TOKEN", "SECRET", "PASSWORD", "API_KEY", "APIKEY", "PRIVATE_KEY", "ACCESS_KEY", "CREDENTIAL"
 ]
 
-/// In the home folder: where package managers keep what they have fetched.
-priv const PACKAGE_PLACES: [str; 7] = [
-    ".bun/install/cache", ".npm", ".cargo/registry", ".cargo/git", "Library/pnpm", "go/pkg", ".composer/cache"
-]
-
-/// In the home folder: what holds keys and passwords.
-priv const SECRET_PLACES: [str; 7] = [
-    ".ssh", ".aws", ".gnupg", ".config/gh", ".netrc", ".npmrc", "Library/Keychains"
-]
-
 @derive(std.Json)
 priv struct RunArguments { command: str, internet: bool = false }
 
 priv fn run_command(folder: str, given: RunArguments) -> str
-    needs { std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
     fails { ToolError }
 {
     let done = run_timed(folder, given.command, given.internet)?
@@ -43,7 +33,7 @@ pub fn Done.is_good(d: Done) -> bool { d.end == "exit status 0" }
 
 /// Runs a command, while the person sees that it takes time.
 priv fn run_timed(folder: str, line: str, internet: bool) -> Done
-    needs { std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
     fails { ToolError }
 {
     Person.tell(.Waits(.Running))
@@ -57,13 +47,10 @@ priv fn run_timed(folder: str, line: str, internet: bool) -> Done
 
 /// The output of a command, and how it ended.
 priv fn run_in_sandbox(folder: str, line: str, internet: bool) -> (str, str)
-    needs { std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
     fails { ToolError }
 {
-    let command = std.sys.command("/usr/bin/sandbox-exec")
-    for word in ["-p", sandbox_for(folder, home(), internet), "/bin/sh", "-c", line.clone()] {
-        std.sys.arg(mut command, word)
-    }
+    let command = in_sandbox(folder, line, internet)?
     command.cwd = folder.clone()
     command.env = .Some(clean_environment())
     let how = std.sys.SpawnOptions {
@@ -136,44 +123,6 @@ priv fn let_go(move child: std.sys.IoChild) needs { std.sys.Process } {
             std.sys.IoChild.abort(move left)
         }
     }
-}
-
-/// What macOS lets a command do: read what is not secret, write in the project and where programs keep what
-/// they can make again, and reach the internet only when the person allowed that.
-priv fn sandbox_for(folder: str, home: str, internet: bool) -> str {
-    let writable: Vec<str> = [folder.clone(), "/private/tmp", "/private/var/folders", "/dev"]
-    let hidden: Vec<str> = []
-    if !home.is_empty() {
-        for place in [".cache", "Library/Caches"] { writable.push("$home/$place") }
-        for place in SECRET_PLACES { hidden.push("$home/$place") }
-    }
-    let rules: Vec<str> = ["(version 1)", "(allow default)", "(deny file-write*)"]
-    // Package managers keep what they fetch there. Without the internet they only read it.
-    if internet && !home.is_empty() {
-        for place in PACKAGE_PLACES { writable.push("$home/$place") }
-    }
-    for path in writable { rules.push("(allow file-write* (subpath ${quoted(path)}))") }
-    for path in hidden { rules.push("(deny file-read* file-write* (subpath ${quoted(path)}))") }
-    rules.push("(deny file-read* file-write* (regex #\"/\\.env(\\.[^/]*)?$\"))")
-    rules.push("(allow file-read* (regex #\"/\\.env\\.(example|sample)$\"))")
-    // Another program that is started or steered this way would not be in the sandbox.
-    rules.push("(deny lsopen appleevent-send job-creation)")
-    if !internet { rules.push(without_internet(writable)) }
-    std.text.join(rules, "\n")
-}
-
-/// Only this computer can be reached. Tests that start a server of their own still work.
-priv fn without_internet(folders: Vec<str>) -> str {
-    let rules: Vec<str> = [
-        "(deny network*)"
-        // Not by the local address, which every connection has, also one that leads outside.
-        "(allow network-outbound (remote ip \"localhost:*\"))"
-        "(allow network-bind network-inbound (local ip \"*:*\"))"
-        // macOS would fetch things in the name of a command.
-        "(deny mach-lookup (global-name \"com.apple.nsurlsessiond\"))"
-    ]
-    for path in folders { rules.push("(allow network-outbound network-bind (subpath ${quoted(path)}))") }
-    std.text.join(rules, "\n")
 }
 
 /// The environment without the key of the server and whatever else looks like a secret.

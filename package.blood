@@ -1,6 +1,6 @@
 Package {
     name: "ichor"
-    version: "0.2.0"
+    version: "0.3.0"
     entry: "ichor.main"
     deps: [
         // It offers its functions to programs in C as well, which is what these rights are for. No C is in it.

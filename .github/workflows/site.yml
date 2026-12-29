@@ -8,6 +8,7 @@ on:
       - docs/**
       - exam/README.md
       - site/**
+      - tools/ci_blood.sh
       - .github/workflows/site.yml
   workflow_dispatch:
 
@@ -23,26 +24,13 @@ jobs:
   build:
     runs-on: macos-15
     timeout-minutes: 15
-    env:
-      # The same version as in site/workspace.blood, and the digest of its archive for macOS.
-      BLOOD_VERSION: 0.0.26
-      BLOOD_SHA256: d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Install Blood
-        run: |
-          grep -q "toolchain: \"$BLOOD_VERSION\"" site/workspace.blood
-          archive="blood-$BLOOD_VERSION-macos-arm64.tar.gz"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
-            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$archive"
-          # Nothing of it runs before it is known to be the one that was looked at.
-          echo "$BLOOD_SHA256  $RUNNER_TEMP/$archive" | shasum -a 256 -c -
-          mkdir "$RUNNER_TEMP/blood"
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
-          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+        run: tools/ci_blood.sh
 
       - name: Build
         working-directory: site

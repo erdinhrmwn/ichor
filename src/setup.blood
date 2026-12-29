@@ -87,11 +87,20 @@ priv fn set_up(theme: Theme) -> Option<Server>
         }
         if !keep_server(server, endpoint) { return .None }
         say(noted(theme, "kept", "in ${env_file()}. Change it with ichor setup"))
-        if !setting(URL_SETTING).is_empty() {
-            say(noted_loud(theme, "note", "$URL_SETTING is set in your shell, and counts before this"))
+        if is_overruled(server) {
+            let what = "your shell sets another $URL_SETTING or $KEY_SETTING, and that is used"
+            say(noted_loud(theme, "but", what))
+            say(noted(theme, "", "To use this one, take them out of ~/.zshrc, or wherever they are set"))
         }
         return .Some(server)
     }
+}
+
+/// Whether the environment says something else, which counts first.
+priv fn is_overruled(server: Server) -> bool needs { std.sys.Env } {
+    let (url, key) = (setting(URL_SETTING), setting(KEY_SETTING))
+    let is_other_server = !url.is_empty() && place_of(url) != server.base
+    is_other_server || !key.is_empty() && key != server.key
 }
 
 /// Asks until the answers can be a server. Nothing when the person leaves.

@@ -41,7 +41,7 @@ Only the text of a skill is used. Hooks and permissions in its head do nothing i
 
 ## Tool servers
 
-Ichor speaks the [Model Context Protocol](https://modelcontextprotocol.io) with programs on your Mac. List them in `~/.config/ichor/mcp.json`:
+Ichor speaks the [Model Context Protocol](https://modelcontextprotocol.io) with programs on your computer. List them in `~/.config/ichor/mcp.json`:
 
 ```json
 {

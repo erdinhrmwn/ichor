@@ -352,7 +352,7 @@ priv fn undo(mut session: Session, desk: Desk) needs { std.sys.Fs, std.sys.Env, 
 }
 
 priv fn show_difference(desk: Desk)
-    needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, Stop, Person }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, Stop, Person }
 {
     let (changes, end) = run_in_sandbox(desk.folder, DIFF, false) catch {
         ToolError { why } => {

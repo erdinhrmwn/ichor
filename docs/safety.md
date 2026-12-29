@@ -21,10 +21,10 @@ When nobody can answer, as in a script without `--yes`, the answer is no.
 
 **Files.** Ichor only touches the folder where you started it, and does not follow links out of it. The one exception is an image that you name yourself. It neither shows nor changes files that usually hold secrets, such as `.env` and private keys, and never edits `.git`.
 
-**Commands.** Every command runs in the macOS sandbox:
+**Commands.** Every command runs in a sandbox, which macOS and Linux each make in their own way:
 
 - It writes only in the project, in temporary folders and in caches.
-- It reaches programs on your computer, but not the internet unless you allow that.
+- It does not reach the internet unless you allow that.
 - It cannot read `.env`, `~/.ssh`, `~/.aws`, the keychain files and other places with keys.
 - It cannot open other apps.
 - It ends after three minutes, or when you press Ctrl-C.
@@ -36,18 +36,33 @@ When nobody can answer, as in a script without `--yes`, the answer is no.
 ## What it does not protect you from
 
 - **A command with internet access** can send away whatever it can read, and that is most of your files.
-- **A command without internet access** can still talk to programs on your computer, such as a database.
-- **Programs that a command starts in the background** go on after it has ended.
+- **A command without internet access** can still talk to programs on your computer, such as a database, on macOS.
+- **Programs that a command starts in the background** go on after it has ended, on macOS.
 - **Tool servers** run outside of the sandbox, with all your rights.
 - **Your server** receives everything that the model reads.
 
 Read a command before you say yes, above all in a project that somebody else wrote.
 
-macOS marks the sandbox tool that Ichor uses, `sandbox-exec`, as deprecated. It still works in current versions.
+## The two sandboxes
+
+### macOS
+
+Ichor uses `sandbox-exec`, a part of macOS. Apple marks it as deprecated, but it still works in current versions.
+
+### Linux
+
+Ichor uses bubblewrap. Its sandbox is stricter in some ways, and looser in one:
+
+- Without the internet, a command reaches only servers that it starts itself, and not a database on your computer.
+- Programs that a command starts in the background end with it.
+- Every command gets an empty `/tmp`, and does not see other processes.
+- It hides the `.env` files of your project and of Ichor. On macOS those of other folders are hidden as well.
+
+With a graphical desktop on X11, a command that may use the internet may also be able to reach the windows of other programs.
 
 ## What is stored
 
-All of this stays on your Mac, in `~/.config/ichor`, readable only by you:
+All of this stays on your computer, in `~/.config/ichor`, readable only by you:
 
 | Folder or file | Holds |
 |---|---|

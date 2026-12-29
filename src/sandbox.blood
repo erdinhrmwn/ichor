@@ -1,0 +1,165 @@
+/// The sandbox of each system. A command reads what is not secret, writes in the project and where programs
+/// keep what they can make again, and reaches the internet only when the person allowed that.
+namespace ichor
+
+/// In the home folder: where package managers keep what they have fetched.
+priv const PACKAGE_PLACES: [str; 8] = [
+    ".bun/install/cache", ".npm", ".cargo/registry", ".cargo/git", "Library/pnpm", ".local/share/pnpm",
+    "go/pkg", ".composer/cache"
+]
+
+/// In the home folder: what holds keys and passwords.
+priv const SECRET_PLACES: [str; 8] = [
+    ".ssh", ".aws", ".gnupg", ".config/gh", ".netrc", ".npmrc", "Library/Keychains", ".local/share/keyrings"
+]
+
+/// A shell with this line in the sandbox. Fails where there is none: then no command runs at all.
+priv fn in_sandbox(folder: str, line: str, internet: bool) -> std.sys.Command
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { ToolError }
+{
+    match std.os.target() {
+        .MacOs => {
+            let rules = rules_for_macos(folder, home(), internet)
+            command_of(["/usr/bin/sandbox-exec", "-p", rules, "/bin/sh", "-c", line.clone()])
+        }
+        .Linux => {
+            let words = words_for_linux(folder, home(), internet)
+            check_bubblewrap(words)?
+            for word in ["/bin/sh", "-c", line.clone()] { words.push(word.clone()) }
+            command_of(words)
+        }
+        _ => fail ToolError { why: "there is no sandbox for this system yet, so no command can run" }
+    }
+}
+
+priv fn command_of(words: Vec<str>) -> std.sys.Command {
+    let command = std.sys.command(words[0])
+    for word in words[1..] { std.sys.arg(mut command, word) }
+    command
+}
+
+/// What macOS lets a command do: read what is not secret, write in the project and where programs keep what
+/// they can make again, and reach the internet only when the person allowed that.
+priv fn rules_for_macos(folder: str, home: str, internet: bool) -> str {
+    let writable: Vec<str> = [folder.clone(), "/private/tmp", "/private/var/folders", "/dev"]
+    let hidden: Vec<str> = []
+    if !home.is_empty() {
+        for place in [".cache", "Library/Caches"] { writable.push("$home/$place") }
+        for place in SECRET_PLACES { hidden.push("$home/$place") }
+    }
+    let rules: Vec<str> = ["(version 1)", "(allow default)", "(deny file-write*)"]
+    // Package managers keep what they fetch there. Without the internet they only read it.
+    if internet && !home.is_empty() {
+        for place in PACKAGE_PLACES { writable.push("$home/$place") }
+    }
+    for path in writable { rules.push("(allow file-write* (subpath ${quoted(path)}))") }
+    for path in hidden { rules.push("(deny file-read* file-write* (subpath ${quoted(path)}))") }
+    rules.push("(deny file-read* file-write* (regex #\"/\\.env(\\.[^/]*)?$\"))")
+    rules.push("(allow file-read* (regex #\"/\\.env\\.(example|sample)$\"))")
+    // Another program that is started or steered this way would not be in the sandbox.
+    rules.push("(deny lsopen appleevent-send job-creation)")
+    if !internet { rules.push(no_internet_for_macos(writable)) }
+    std.text.join(rules, "\n")
+}
+
+/// Only this computer can be reached. Tests that start a server of their own still work.
+priv fn no_internet_for_macos(folders: Vec<str>) -> str {
+    let rules: Vec<str> = [
+        "(deny network*)"
+        // Not by the local address, which every connection has, also one that leads outside.
+        "(allow network-outbound (remote ip \"localhost:*\"))"
+        "(allow network-bind network-inbound (local ip \"*:*\"))"
+        // macOS would fetch things in the name of a command.
+        "(deny mach-lookup (global-name \"com.apple.nsurlsessiond\"))"
+    ]
+    for path in folders { rules.push("(allow network-outbound network-bind (subpath ${quoted(path)}))") }
+    std.text.join(rules, "\n")
+}
+
+/// The program that makes a sandbox on Linux, which every distribution has.
+priv const BUBBLEWRAP: str = "bwrap"
+
+/// What bubblewrap is told. The command gets a view of the files in which secrets are empty, and it sees no
+/// other processes, as these could have keys in their environment.
+priv fn words_for_linux(folder: str, home: str, internet: bool) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let add = "$BUBBLEWRAP --unshare-pid --unshare-ipc --die-with-parent --new-session --ro-bind / /"
+    // In /run lie the sockets of services that would start programs outside, such as D-Bus and Docker.
+    let own = "--dev /dev --proc /proc --tmpfs /tmp --tmpfs /var/tmp --tmpfs /run"
+    for word in "$add $own".split(" ") { out.push(word.clone()) }
+    if internet {
+        // The names of servers are looked up by way of these on many systems.
+        for place in ["/run/systemd/resolve", "/run/resolvconf", "/run/NetworkManager"] {
+            bind(mut out, "--ro-bind-try", place, place)
+        }
+    } else {
+        out.push("--unshare-net")
+    }
+    if !home.is_empty() {
+        bind(mut out, "--bind-try", "$home/.cache", "$home/.cache")
+        if internet {
+            for place in PACKAGE_PLACES { bind(mut out, "--bind-try", "$home/$place", "$home/$place") }
+        }
+    }
+    bind(mut out, "--bind", folder, folder)
+
+    let hidden = secret_files_below(folder)
+    if !home.is_empty() {
+        hidden.push("$home/.config/ichor/.env")
+        for place in SECRET_PLACES { hidden.push("$home/$place") }
+    }
+    for path in hidden {
+        // What is not there needs no cover, and bubblewrap would have to make it first.
+        if !(std.sys.Fs.exists(path) ?? false) { continue }
+        // A link cannot be covered, but what it leads to can.
+        let real = std.sys.Fs.resolve(path) ?? continue
+        if (try std.sys.Fs.list(real)).is_ok() {
+            out.push("--tmpfs")
+            out.push(real)
+        } else {
+            bind(mut out, "--ro-bind", "/dev/null", real)
+        }
+    }
+    for word in ["--chdir", folder.clone(), "--"] { out.push(word.clone()) }
+    out
+}
+
+priv fn bind(mut words: Vec<str>, how: str, from: str, to: str) {
+    words.push(how.clone())
+    words.push(from.clone())
+    words.push(to.clone())
+}
+
+/// Files in the project that hold secrets by their name, also those that Git ignores.
+priv fn secret_files_below(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for entry in std.sys.Fs.list(folder) ?? [] {
+        let path = "$folder/${entry.name}"
+        if entry.kind == .Dir {
+            let is_source = !NOT_SOURCE.any({ name => name == entry.name })
+            if is_source {
+                for file in secret_files_below(path) { out.push(file.clone()) }
+            }
+        } else if entry.name.starts_with(".env") && is_secret(path) {
+            out.push(path)
+        }
+    }
+    out
+}
+
+/// Whether the sandbox can be made here, tried with a command that does nothing. Without it, what a person
+/// sees would only be the exit status of the wrong program.
+priv fn check_bubblewrap(words: Vec<str>) needs { std.sys.Process } fails { ToolError } {
+    let trial = words.clone()
+    trial.push("/bin/true")
+    let command = command_of(trial)
+    command.stderr = .Capture
+    let _ = std.sys.Process.run(command) catch {
+        std.sys.IoError { .. } => fail ToolError { why: "install the package bubblewrap to run commands" }
+        std.sys.Nonzero { output, .. } => {
+            let said = start_of(output.stderr.trim(), 300)
+            fail ToolError { why: "bubblewrap cannot make a sandbox here: $said" }
+        }
+    }
+}

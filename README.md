@@ -5,11 +5,11 @@ model behind a server that is compatible with OpenAI.
 
 **It asks before it changes a file or runs a command.** The program sees to that, and not the model.
 
-> Early, and only for macOS.
+> Early. For macOS and Linux, and for Windows by way of WSL.
 
 ## Begin
 
-You need macOS 15 or later on an Apple chip, and a key for a server that is compatible with OpenAI.
+You need macOS 15 on an Apple chip, or Linux with [bubblewrap](docs/start.md#linux), and a key for a server that is compatible with OpenAI.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.sh | sh
@@ -61,6 +61,7 @@ ICHOR_FROM="file://$PWD/dist" ./install.sh
 | `guard.blood` | which files are allowed |
 | `voice.blood`, `card.blood` | what goes on while it works, and cards for changes and commands |
 | `markdown.blood` | answers in Markdown, as a terminal can show them |
+| `sandbox.blood` | where commands run, on each system |
 | `image.blood` | images that the model gets to see |
 | `mention.blood`, `settings.blood` | files named with `@`, and what is shown |
 | `stop.blood` | Ctrl-C while it works |

@@ -1,0 +1,77 @@
+# Tests Ichor on every system that it runs on. For a tag such as v1.2.3 it also makes the release.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: [docs/**, site/**, "**.md"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Blood
+        run: tools/ci_blood.sh
+
+      - name: Install the sandbox of Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap apparmor-profiles
+          # Ubuntu lets only programs with a profile make a sandbox.
+          sudo ln -sf /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+
+      - name: Test, build and pack
+        run: tools/release.sh
+
+      - name: Tell what the program needs
+        if: runner.os == 'Linux'
+        run: |
+          ldd ichor
+          objdump -T ichor | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
+
+      - name: Install it from the packed files
+        run: ICHOR_FROM="file://$PWD/dist" ICHOR_BIN="$RUNNER_TEMP/bin" ./install.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.runner }}
+          path: dist/
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: built
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat built/*/SHA256SUMS > SHA256SUMS
+          mv built/*/ichor-*.tar.gz .
+          sha256sum -c SHA256SUMS
+          gh release create "$TAG" ichor-*.tar.gz SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --title "Ichor ${TAG#v}" --generate-notes

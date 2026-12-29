@@ -1,0 +1,63 @@
+namespace ichor
+
+/// A home folder with a project and with secrets in it, all of it made for a test.
+priv fn make_home(home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for folder in [".ssh", ".config/ichor", ".cache", "project/sub"] {
+        std.sys.Fs.make_dir_all("$home/$folder")?
+    }
+    std.sys.write_text("$home/outside.txt", "before")?
+    std.sys.write_text("$home/project/a.txt", "hello")?
+    for secret in [".ssh/id_test", ".config/ichor/.env", "project/.env", "project/sub/.env.local"] {
+        std.sys.write_text("$home/$secret", "DUMMY-SECRET")?
+    }
+    std.sys.Fs.symlink("$home/.ssh/id_test", "$home/project/link")?
+}
+
+/// What a command says in the real sandbox of this system.
+priv fn told_by(home: str, line: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
+    fails { ToolError }
+{
+    run_in_sandbox("$home/project", line, false)?.0
+}
+
+test "the sandbox of this system holds" {
+    provide { std.sys.Host } {
+        // Not in a temporary folder, as commands may write to those.
+        let home = "${std.sys.Fs.resolve(home())?}/.ichor-test-${std.sys.Process.pid()}"
+        std.sys.Fs.make_dir_all(home)?
+        defer std.sys.Fs.remove_tree(home) ?? ()
+        make_home(home)?
+
+        provide { std.sys.Env.Test, Stop.Never, Person.Willing } {
+            std.sys.Env.Test.set("HOME", home)
+            std.sys.Env.Test.set("PATH", "/usr/bin:/bin")
+            std.sys.Env.Test.set("ICHOR_API_KEY", "DUMMY-SECRET")
+            assert told_by(home, "cat a.txt; echo new > b.txt; cat b.txt")? == "hellonew"
+            let _ = told_by(home, "echo x > ../outside.txt; echo x > .env; echo x > link")?
+            assert std.sys.Fs.read_text("$home/outside.txt")? == "before"
+            for secret in [".ssh/id_test", "project/.env"] {
+                assert std.sys.Fs.read_text("$home/$secret")? == "DUMMY-SECRET"
+            }
+            for line in ["cat link ../.ssh/id_test", "cat .env sub/.env.local ../.config/ichor/.env", "env"] {
+                assert !told_by(home, line)?.contains("SECRET")
+            }
+            let web = "curl -sS -m 4 https://example.com -o page || echo refused"
+            assert told_by(home, web)?.contains("refused")
+            if std.os.target() is .Linux { linux_holds(home)? }
+        }
+    }
+}
+
+/// Processes and services outside are out of reach, and nothing goes on after the end.
+priv fn linux_holds(home: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
+    fails { ToolError }
+{
+    let few = "test $(ls -d /proc/[0-9]* | wc -l) -lt 8 && echo few"
+    assert told_by(home, few)? == "few"
+    assert told_by(home, "find /run -type s | wc -l")? == "0"
+    let _ = told_by(home, "(sleep 2; echo late > late.txt) & echo started")?
+    let _ = told_by(home, "sleep 3")?
+    assert !(std.sys.Fs.exists("$home/project/late.txt") ?? true)
+}

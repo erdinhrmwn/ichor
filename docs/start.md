@@ -1,6 +1,14 @@
 # Get started
 
-Ichor runs on macOS 15 or later, on a Mac with an Apple chip. You also need a server that is compatible with OpenAI.
+Ichor runs on:
+
+| System | Needs |
+|---|---|
+| macOS | macOS 15 or later, on an Apple chip |
+| Linux | glibc 2.34 or later, such as Ubuntu 22.04 or Debian 12, and [bubblewrap](#linux). For x86-64 and ARM |
+| Windows | [WSL 2](#windows), with the version for Linux in it |
+
+You also need a server that is compatible with OpenAI.
 
 ## Install it
 
@@ -17,6 +25,28 @@ curl -fsSL https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.sh | 
 ```
 
 To update, run the first command again. To remove Ichor, delete `~/.local/bin/ichor`. Your settings and conversations are in `~/.config/ichor`.
+
+### Linux
+
+Ichor makes its [sandbox](safety.md#linux) with bubblewrap. Without it Ichor can read and edit, but runs no commands. Install the package once:
+
+```bash
+sudo apt install bubblewrap      # Debian, Ubuntu
+sudo dnf install bubblewrap      # Fedora
+sudo pacman -S bubblewrap        # Arch
+```
+
+Ubuntu 24.04 and later let only programs with a profile make a sandbox. If Ichor says that bubblewrap cannot make one, turn on the profile that Ubuntu has for it:
+
+```bash
+sudo apt install apparmor-profiles
+sudo ln -s /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap
+sudo apparmor_parser -r /etc/apparmor.d/bwrap
+```
+
+### Windows
+
+There is no version for Windows itself yet, as the sandbox would have to be a different one. Ichor works in [WSL 2](https://learn.microsoft.com/windows/wsl/install), the Linux inside Windows. Open it, and follow the steps for Linux.
 
 ### Build it yourself
 

@@ -66,13 +66,32 @@ test "what is shown cannot hide a command" {
 }
 
 test "a command has no internet unless that was allowed" {
-    let closed = sandbox_for("/project", "/home", false)
-    let open = sandbox_for("/project", "/home", true)
+    let closed = rules_for_macos("/project", "/home", false)
+    let open = rules_for_macos("/project", "/home", true)
     assert closed.contains("(deny network*)") && !open.contains("(deny network*)")
     // What was fetched is kept for other projects too, so only a command that fetches may change it.
     assert open.contains("/home/.bun/install/cache") && !closed.contains("/home/.bun/install/cache")
     // Neither may start programs that are outside of the sandbox, or read keys.
     for rules in [closed, open] {
         assert rules.contains("(deny lsopen") && rules.contains("/home/.ssh")
+    }
+}
+
+test "on Linux secrets are covered, and services outside cannot be reached" {
+    provide { std.sys.MemFs } {
+        for folder in ["/project/web", "/project/node_modules", "/home/.ssh", "/home/.config/ichor"] {
+            std.sys.Fs.make_dir_all(folder)?
+        }
+        for file in ["/project/web/.env.local", "/project/.env.example", "/home/.config/ichor/.env"] {
+            std.sys.write_text(file, "KEY=1")?
+        }
+        let closed = std.text.join(words_for_linux("/project", "/home", false), " ")
+        assert closed.contains("--ro-bind / /") && closed.contains("--unshare-net")
+        assert closed.contains("--ro-bind /dev/null /project/web/.env.local")
+        assert closed.contains("--ro-bind /dev/null /home/.config/ichor/.env")
+        assert closed.contains("--tmpfs /home/.ssh") && closed.contains("--tmpfs /run")
+        assert !closed.contains(".env.example") && !closed.contains(".bun")
+        let open = std.text.join(words_for_linux("/project", "/home", true), " ")
+        assert !open.contains("--unshare-net") && open.contains("--bind-try /home/.npm /home/.npm")
     }
 }

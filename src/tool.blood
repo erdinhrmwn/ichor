@@ -36,6 +36,15 @@ priv const ABOUT_OLD: str =
 priv const ABOUT_RUN: str =
     "Returns its output and its exit status. It has no internet unless internet is true."
 
+/// What is different for a command on Linux, so that the model does not wonder.
+priv fn about_this_system() -> str {
+    if std.os.target() is .Linux {
+        " What it starts in the background ends with it, and /tmp is empty each time."
+    } else {
+        ""
+    }
+}
+
 /// When an agent helps, and what it has to be told.
 priv const ABOUT_AGENT: str = """
     Only its report comes back, so that this conversation stays short. It reads and searches, changes nothing,
@@ -76,7 +85,7 @@ pub fn Tool.about(t: Tool) -> str {
         .WriteFile => "Make a new file, or replace all of one that was read before."
         .AskAgent => "Let an agent look something up in many files. $ABOUT_AGENT"
         .ReadSkill => "Read how to do something well, before you do it. file names another file of the skill."
-        .Run => "Run a shell command in the folder of the project. $ABOUT_RUN"
+        .Run => "Run a shell command in the folder of the project. $ABOUT_RUN${about_this_system()}"
     }
 }
 
