@@ -109,6 +109,7 @@ priv fn write_line(theme: Theme, move editor: Editor, keyboard: Keyboard, mut ar
             say("\x1b[H\x1b[2J")
             spot.above = 0
         }
+        if key is .Text(words) && dragged_image(words) is .Some(path) { key = .Text(mention_of(path)) }
         editor.press(key)
         continue()
     }

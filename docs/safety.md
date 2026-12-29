@@ -19,7 +19,7 @@ When nobody can answer, as in a script without `--yes`, the answer is no.
 
 ## What Ichor keeps to
 
-**Files.** Ichor only touches the folder where you started it, and does not follow links out of it. It neither shows nor changes files that usually hold secrets, such as `.env` and private keys, and never edits `.git`.
+**Files.** Ichor only touches the folder where you started it, and does not follow links out of it. The one exception is an image that you name yourself. It neither shows nor changes files that usually hold secrets, such as `.env` and private keys, and never edits `.git`.
 
 **Commands.** Every command runs in the macOS sandbox:
 
@@ -53,7 +53,7 @@ All of this stays on your Mac, in `~/.config/ichor`, readable only by you:
 |---|---|
 | `sessions/` | Your conversations, with everything the tools read and changed |
 | `projects/` | What you allowed in each project |
-| `server.json` | The address of your server |
+| `.env` | The address of your server, and the key |
 | `models.json`, `settings.json` | The model you chose, and your settings |
 
-Delete a file there to forget it. The key is in none of them. It is in the macOS keychain, as `ichor-key`.
+Delete a file there to forget it. The key is only in `.env`, as plain text. Other programs that you start yourself can read it, as they can read all of your files. Commands of the model cannot: the sandbox hides it.

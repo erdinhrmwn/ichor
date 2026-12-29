@@ -23,7 +23,7 @@ Then start it in the folder of a project:
 ichor "The test for prices fails. Find out why and fix it."
 ```
 
-The first time it asks for the address of your server and the key, which it keeps in the keychain of macOS. Then it lists the models of that server and asks which one to use. The model has to support tool calling.
+The first time it asks for the address of your server and the key, which it keeps in a file that only you can read. Then it lists the models of that server and asks which one to use. The model has to support tool calling.
 
 ## Read on
 
@@ -61,6 +61,7 @@ ICHOR_FROM="file://$PWD/dist" ./install.sh
 | `guard.blood` | which files are allowed |
 | `voice.blood`, `card.blood` | what goes on while it works, and cards for changes and commands |
 | `markdown.blood` | answers in Markdown, as a terminal can show them |
+| `image.blood` | images that the model gets to see |
 | `mention.blood`, `settings.blood` | files named with `@`, and what is shown |
 | `stop.blood` | Ctrl-C while it works |
 | `person.blood`, `terminal.blood`, `theme.blood` | who is asked, and how it looks |

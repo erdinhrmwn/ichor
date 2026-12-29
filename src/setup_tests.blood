@@ -1,11 +1,5 @@
 namespace ichor
 
-test "the keychain is told of a key on its input, and nothing in it is an order" {
-    let order = keychain_order("https://a.example/v1", "k\" -A")
-    assert order == "add-generic-password -U -s ichor-key -a \"https://a.example/v1\" -X 6b22202d41\n"
-    assert !keychain_order("https://a\" -A \"b", "k").contains("-A \"")
-}
-
 test "a key belongs to one server, however its address is written" {
     assert place_of("https://a.example") == "https://a.example/v1"
     assert place_of("https://a.example/v1/") == "https://a.example/v1"
@@ -31,15 +25,22 @@ test "of a long address the part around the cursor is shown" {
     assert line_to_write(Theme.none(), "server", "", editor, false, 40).contains("https://a-very")
 }
 
-test "the address is remembered without the key" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Null } {
+test "server and key are kept in one file for the person, and other lines of it stay" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null } {
         std.sys.Env.Test.set("HOME", "/me")
-        assert saved_endpoint() == ""
-        assert keep_server(Server.new("http://localhost:1/v1", "")?, "http://localhost:1")
-        assert saved_endpoint() == "http://localhost:1"
-        // The keychain of this test keeps nothing, and that is noticed.
-        assert !keep_server(Server.new("https://a.example", "secret")?, "https://a.example")
-        assert !std.sys.Fs.read_text(server_file())?.contains("secret")
-        assert saved_endpoint() == "http://localhost:1"
+        assert kept(URL_SETTING) == "" && kept_key("https://a.example/v1") == ""
+        std.sys.Fs.make_dir_all("/me/.config/ichor")?
+        std.sys.write_text(env_file(), "# mine\nexport ICHOR_API_KEY = \"old\"\nOTHER=1\n")?
+        assert kept(KEY_SETTING) == "old"
+
+        assert keep_server(Server.new("https://a.example", "se=cret")?, "https://a.example")
+        assert kept(URL_SETTING) == "https://a.example" && kept_key("https://a.example/v1") == "se=cret"
+        // Another server does not get this key.
+        assert kept_key("https://b.example/v1") == ""
+        let text = std.sys.Fs.read_text(env_file())?
+        assert text == "# mine\nOTHER=1\nICHOR_ENDPOINT=https://a.example\nICHOR_API_KEY=se=cret\n"
+
+        assert keep_server(Server.new("http://localhost:1", "")?, "http://localhost:1")
+        assert !std.sys.Fs.read_text(env_file())?.contains("cret")
     }
 }

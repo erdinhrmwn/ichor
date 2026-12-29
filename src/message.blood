@@ -17,6 +17,9 @@ pub struct Message {
     /// Which call this answers, for a message of a tool.
     @std.Json(omit_empty)
     pub tool_call_id: Option<str> = .None
+    /// What the person or a tool shows along with the words.
+    @std.Json(omit_empty)
+    pub images: Vec<Image> = []
 }
 
 /// The wish of the assistant to use a tool.
@@ -70,6 +73,9 @@ pub fn Message.answer(call: ToolCall, text: str) -> Message {
 
 /// The words of a message, or nothing when it only calls tools.
 pub fn Message.words(m: Message) -> str { m.content.clone() ?? "" }
+
+/// Says something more in the same message.
+pub fn Message.add_words(mut m: Message, words: str) { m.content = .Some("${m.words()}\n\n$words".trim()) }
 
 /// What the assistant wants to have done, in order.
 pub fn Message.calls(m: Message) -> Vec<ToolCall> { m.tool_calls.clone() ?? [] }

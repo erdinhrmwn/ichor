@@ -118,6 +118,7 @@ priv fn do_task(mut session: Session, task: str, beside: str, mut desk: Desk) ->
     session.begin(task)
     if !beside.is_empty() { session.hear(beside) }
     if !named.is_empty() { session.hear(named) }
+    session.show_images()
     let ending: std.Result<Option<Ending>, ModelError> = .Ok(.None)
     while ending is .Ok(.None) {
         // Before each step, so that a closed terminal costs no more than one of them.

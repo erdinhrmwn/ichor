@@ -34,6 +34,23 @@ priv fn ends_mention(byte: u8, is_quoted: bool) -> bool {
 /// A path as it is written into a text.
 priv fn mention_of(path: str) -> str { if path.contains(" ") { "@\"$path\" " } else { "@$path " } }
 
+/// Shows the model an image that the person names. It may lie outside of the project, as screenshots do,
+/// since the person chose it.
+priv fn Session.attach_image(mut s: Session, path: str) -> str
+    needs { Person, std.sys.Fs, std.sys.Env }
+{
+    let whole = if path.starts_with("~/") { "${home()}${path[1..]}" } else { path.clone() }
+    if !whole.starts_with("/") { whole = "${s.home_folder()}/$whole" }
+    if !(std.sys.Fs.exists(whole) ?? false) { return "" }
+    s.look_at(whole, path) catch {
+        ToolError { why } => {
+            Person.tell(.Failed { tool: .ReadFile, why: "$path: $why" })
+            return "\n\nThe image $path cannot be shown: $why."
+        }
+    }
+    "\n\nThe image $path is attached."
+}
+
 /// Reads what a text names. Files that are not there, or that no tool may read, are left out: then the words
 /// are only words.
 pub fn Session.read_mentions(mut s: Session, text: str) -> str
@@ -41,6 +58,10 @@ pub fn Session.read_mentions(mut s: Session, text: str) -> str
 {
     let out = ""
     for path in mentions_in(text) {
+        if is_image_name(path) {
+            out.push(s.attach_image(path))
+            continue
+        }
         let file = try read_file(s.folder, ReadArguments { path: path.clone() })
         let folder = ListArguments { folder: path.clone() }
         let found = if file.is_ok() { file } else { try list_files(s.folder, folder) }

@@ -119,11 +119,37 @@ pub layer Model.Live(move server: Server): Model needs { std.sys.Process, std.sy
 @derive(std.Json)
 priv struct Wire {
     model: str
-    messages: Vec<Message>
+    messages: Vec<WireMessage>
     tools: Vec<WireTool>
     stream: bool
     @std.Json(omit_empty)
     stream_options: Option<WireOptions>
+}
+
+/// A message whose content is a text, or a list when there are images with it.
+@derive(std.Json)
+priv struct WireMessage {
+    role: Role
+    @std.Json(raw)
+    content: str
+    @std.Json(omit_empty)
+    tool_calls: Option<Vec<ToolCall>>
+    @std.Json(omit_empty)
+    tool_call_id: Option<str>
+}
+
+priv fn on_the_wire(message: Message) -> WireMessage {
+    let content = if message.content is .Some(words) { std.json.encode(words) } else { "null" }
+    if !message.images.is_empty() {
+        let parts: Vec<str> = ["{\"type\":\"text\",\"text\":${std.json.encode(message.words())}}"]
+        for image in message.images {
+            let url = std.json.encode("data:${image.kind};base64,${image.data}")
+            parts.push("{\"type\":\"image_url\",\"image_url\":{\"url\":$url}}")
+        }
+        content = "[${std.text.join(parts, ",")}]"
+    }
+    let (tool_calls, tool_call_id) = (message.tool_calls.clone(), message.tool_call_id.clone())
+    WireMessage { role: message.role, content, tool_calls, tool_call_id }
 }
 
 @derive(Copy, std.Json)
@@ -175,7 +201,7 @@ priv fn body_of(request: Request, is_counted: bool) -> str {
         let function = WireFunction { name, description, parameters }
         tools.push(WireTool { kind: "function", function })
     }
-    let messages = request.messages.clone()
+    let messages = [ on_the_wire(message) for message in request.messages ]
     for tool in request.outer {
         let (name, description, parameters) = (tool.shown.clone(), tool.about.clone(), tool.schema.clone())
         tools.push(WireTool { kind: "function", function: WireFunction { name, description, parameters } })

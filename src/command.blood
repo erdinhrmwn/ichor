@@ -27,7 +27,7 @@ priv const KEYS: str = """
     Left Right Home End      move, with Option by words
     Up Down                  what you wrote before
     /                        a command, or a skill by its name
-    @                        name a file of the project, which is read at once
+    @                        name a file of the project, or any image, to show it at once
     Right or Return          take what is offered, while you wrote nothing
     Shift-Tab                ask first, change files freely, or only plan
     Option-Return            a new line

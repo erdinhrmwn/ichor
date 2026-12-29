@@ -34,6 +34,18 @@ Type `@` to pick a file or folder of your project. Ichor reads it right away, so
 Why does the total in @src/price.ts ignore the discount?
 ```
 
+## Show it an image
+
+Name an image the same way, or drag it from Finder into the terminal:
+
+```text
+Why is the button cut off in @shot.png?
+```
+
+An image that you name may lie outside of the project, such as a screenshot on your desktop. The model can also open images in the project by itself.
+
+Ichor takes PNG, JPEG, GIF, WebP, BMP and TIFF, and makes large ones smaller before it sends them. Photos in HEIC have to be exported as JPEG first. Your model has to support images. If it does not, Ichor says so and goes on without them.
+
 ## Checks
 
 Ichor works out how your project is tested from files such as `package.json`, `Cargo.toml`, `go.mod`, `pyproject.toml` or a `Makefile`. After its first change it asks whether to run those checks.

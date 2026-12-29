@@ -2,7 +2,7 @@
 namespace ichor
 
 /// The same as in `package.blood`: `tools/release.sh` makes sure of that.
-priv const VERSION: str = "0.1.0"
+priv const VERSION: str = "0.2.0"
 
 priv const HELP: str = """
     Ichor, a coding agent for the terminal.
@@ -20,7 +20,7 @@ priv const HELP: str = """
 
     While it asks, / shows what else it can do, such as going on with an earlier conversation.
 
-    setup asks for your server and the key for it, and keeps the key in the keychain of macOS. It also runs
+    setup asks for your server and the key for it, and keeps both in ~/.config/ichor/.env. It also runs
     by itself the first time.
 
     Settings in the environment, which count before that:

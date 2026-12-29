@@ -24,6 +24,10 @@ pub const ALL_TOOLS: [Tool; 8] = [
     .ReadFile, .ListFiles, .Search, .EditFile, .WriteFile, .Run, .ReadSkill, .AskAgent
 ]
 
+/// What comes back from a file.
+priv const ABOUT_READ: str =
+    "Read a text file, with numbers before its lines, or look at an image. Long files go on with from_line."
+
 /// What `old` has to be like in an edit.
 priv const ABOUT_OLD: str =
     "old has to be exactly as in the file, without line numbers, and be there once, unless all is true."
@@ -65,7 +69,7 @@ pub fn Tool.reach(t: Tool) -> Reach {
 /// What the model is told that it does.
 pub fn Tool.about(t: Tool) -> str {
     match t {
-        .ReadFile => "Read a text file. Lines are numbered. Long files come in parts: go on with from_line."
+        .ReadFile => ABOUT_READ
         .ListFiles => "List files below a folder, without those that .gitignore names."
         .Search => "Find lines that match a regular expression, in all files below a folder."
         .EditFile => "Replace text in a file that was read before. $ABOUT_OLD"

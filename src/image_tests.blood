@@ -1,0 +1,91 @@
+namespace ichor
+
+/// An image of one colour.
+priv fn plain(w: u32, h: u32) -> image.Image {
+    image.Image { w, h, pixels: Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 200) }
+}
+
+priv fn picture(name: str, size: u64) -> Image {
+    Image { name: name.clone(), kind: "image/png", data: std.text.repeat("A", size) }
+}
+
+priv fn look(path: str) -> Message { calls("read_file", "{\"path\":\"$path\"}") }
+
+test "an image goes to a server as it is, or smaller, or in a format that it knows" {
+    let small = image.png_encode(plain(8, 4))?
+    assert for_a_server(small)? == ("image/png", small.clone())
+    let (kind, wide) = for_a_server(image.png_encode(plain(3_136, 10))?)?
+    let header = image.inspect(wide, image.Caps.default())?
+    assert header.w == LONGEST_SIDE && header.h == 5 && header.format.mime() == kind
+    assert for_a_server(image.bmp_encode(plain(8, 4))?)?.0 == "image/png"
+    for text in ["KEY=secret", "", "GIF89a"] { assert (try for_a_server(std.bytes.of_str(text))).is_err() }
+    assert is_image_name("/a/Shot.PNG") && !is_image_name("png") && !is_image_name("a.svg")
+}
+
+test "a message with images is a list on the wire, and any other one a text" {
+    let message = Message.new(.User, "What is \"this\"?")
+    let words = std.json.encode(message.words())
+    assert std.json.encode(on_the_wire(message)) == "{\"role\":\"user\",\"content\":$words}"
+    message.images = [picture("a.png", 4)]
+    let sent = std.json.Value.parse(std.json.encode(on_the_wire(message)))?
+    assert sent.get("content")?.at(0)?.get("text")?.as_str() == .Some("What is \"this\"?")
+    let url = sent.get("content")?.at(1)?.get("image_url")?.get("url")?
+    assert url.as_str() == .Some("data:image/png;base64,AAAA")
+    assert std.json.encode(on_the_wire(Message { role: .Assistant })).contains("\"content\":null")
+}
+
+test "only the latest images go along, and the model is told of the others" {
+    let first = Message.new(.User, "One")
+    first.images = [picture("one.png", 60)]
+    let second = Message.new(.User, "Two")
+    second.images = [picture("two.png", 60)]
+    let sent = with_latest_images([first, Message.new(.Assistant, "Yes"), second], 100)
+    assert sent[0].images.is_empty() && sent[0].words() == "One\n\n(The image one.png $GONE)"
+    assert sent[2].images.len() == 1 && sent[2].words() == "Two"
+}
+
+test "a path that is dragged into the terminal names an image, and other words stay as they are" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/me/Desktop")?
+        std.sys.Fs.write("/me/Desktop/Shot 1.png", image.png_encode(plain(2, 2))?)?
+        assert dragged_image("/me/Desktop/Shot\\ 1.png ") == .Some("/me/Desktop/Shot 1.png")
+        assert dragged_image("'/me/Desktop/Shot 1.png'") == .Some("/me/Desktop/Shot 1.png")
+        assert dragged_image("/me/Desktop/other.png").is_none()
+        assert dragged_image("Look at /me/Desktop/Shot\\ 1.png").is_none()
+    }
+}
+
+test "images are shown to the model, kept by name only, and secrets are none" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Model.Script([look("a.png"), look("/shot.png"), says("A picture.")].to_vec()),
+        Person.Willing,
+    } {
+        std.sys.Fs.make_dir_all("/project")?
+        std.sys.Fs.write("/project/a.png", image.png_encode(plain(2, 2))?)?
+        std.sys.Fs.write("/project/.env.png", image.png_encode(plain(2, 2))?)?
+        std.sys.Fs.write("/shot.png", image.png_encode(plain(2, 2))?)?
+        let s = session()
+        let named = s.read_mentions("What is on @/shot.png and @.env.png?")
+        assert named.contains("The image /shot.png is attached") && named.contains(".env.png cannot be shown")
+        s.begin("What is this?")
+        s.show_images()
+        assert s.messages[1].images.len() == 1
+        while s.step()?.is_none() {}
+        assert s.messages[3].words() == "(the image comes after this)"
+        assert s.messages[4].role == .User && s.messages[4].images[0].name == "a.png"
+        assert s.in_context() < 3 * IMAGE_TOKENS
+        let kept = std.json.encode(s.record())
+        assert kept.contains("a.png") && !kept.contains(s.messages[4].images[0].data)
+        // Outside of the project only the person can name one.
+        assert s.messages[6].words() == "error: /shot.png is outside of the project"
+        s.go_blind()
+        assert !s.has_images() && (try s.look_at("/project/a.png", "a.png")).is_err()
+    }
+}

@@ -1,0 +1,117 @@
+/// Images that the model gets to see: files that it reads, or that the person names.
+namespace ichor
+
+/// An image as it goes to the server.
+@derive(std.Json)
+pub struct Image {
+    /// The path as it was named.
+    pub name: str
+    /// Such as `image/png`.
+    pub kind: str
+    /// In base64. Empty in a conversation that was kept: then only its name is left.
+    pub data: str
+}
+
+/// Larger files are not read at all.
+priv const LARGEST_IMAGE: u64 = 40_000_000
+/// An image with more pixels to a side, or more characters in base64, is made smaller first. Models see no
+/// more in it.
+priv const LONGEST_SIDE: u32 = 1_568
+priv const LARGEST_DATA: u64 = 1_400_000
+/// About how many tokens an image takes. Every model counts in its own way.
+priv const IMAGE_TOKENS: u64 = 1_600
+/// So many characters of images go along with a request, the latest first. curl takes about 10 million.
+priv const MOST_IMAGE_DATA: u64 = 6_000_000
+
+/// Names of files that hold an image. HEIC is among them so that the person is told why it is not shown.
+priv const IMAGE_ENDINGS: [str; 10] = [
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".tiff", ".tif", ".bmp"
+]
+
+priv fn is_image_name(path: str) -> bool {
+    let name = std.text.lower(path)
+    IMAGE_ENDINGS.any({ ending => name.ends_with(ending) })
+}
+
+/// Reads an image from a whole path, and makes it smaller when it is large. Its name is only for telling.
+priv fn load_image(path: str, name: str) -> Image needs { std.sys.Fs } fails { ToolError } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, LARGEST_IMAGE) catch {
+        std.sys.IoError { kind, .. } => fail ToolError { why: "cannot read it: $kind" }
+    }
+    let (kind, ready) = for_a_server(bytes.view_of())?
+    Image { name: name.clone(), kind, data: std.enc.base64_str(ready, .Standard) }
+}
+
+/// The kind and the bytes of an image as servers take it: small enough, and in one of the four formats that
+/// they know.
+priv fn for_a_server(bytes: [u8]) -> (str, Vec<u8>) fails { ToolError } {
+    let .Some(header) = image.probe(bytes, image.Caps.default()) else { fail ToolError { why: NO_IMAGE } }
+    let limits = image.Limits {
+        max_width: LONGEST_SIDE
+        max_height: LONGEST_SIDE
+        max_base64_bytes: LARGEST_DATA
+        ..image.Limits.default()
+    }
+    let is_known = match header.format {
+        .Png | .Jpeg | .Gif | .Webp => true
+        _ => false
+    }
+    match image.normalize(bytes, limits) {
+        .Unchanged => if is_known { return (header.format.mime(), bytes.to_vec()) }
+        .Content { bytes: smaller, mime } => return (mime.clone(), smaller.clone())
+        _ => fail ToolError { why: NO_IMAGE }
+    }
+    let png = try {
+        image.png_encode(image.decode(bytes, image.Caps.default())?)?
+    } catch {
+        _ => fail ToolError { why: NO_IMAGE }
+    }
+    ("image/png", png)
+}
+
+priv const NO_IMAGE: str = "it cannot be shown. PNG, JPEG, GIF, WebP, BMP and TIFF can"
+
+/// The path of an image that was dragged into the terminal: that arrives as a paste of its path, with a
+/// backslash before each space, or in quotes. Nothing for any other text.
+priv fn dragged_image(text: str) -> Option<str> needs { std.sys.Fs } {
+    let path = text.trim()
+    let is_quoted = path.len() > 2 && path.starts_with("'") && path.ends_with("'")
+    path = if is_quoted { path[1..path.len() - 1].clone() } else { without_escapes(path) }
+    let is_file = path.starts_with("/") && !path.contains("\n") && is_image_name(path)
+    if is_file && (std.sys.Fs.exists(path) ?? false) { .Some(path) } else { .None }
+}
+
+priv fn without_escapes(text: str) -> str {
+    let out = ""
+    let is_escaped = false
+    for sign in text.chars() {
+        let is_mark = sign == '\\' && !is_escaped
+        if !is_mark { std.text.push_char(mut out, std.text.Char(sign)) }
+        is_escaped = is_mark
+    }
+    out
+}
+
+/// The messages with only so many images as go along with a request, the latest first. Of the others the
+/// model is told that they were there.
+priv fn with_latest_images(messages: Vec<Message>, most: u64) -> Vec<Message> {
+    let out = messages.clone()
+    let taken: u64 = 0
+    for back in 1..=out.len() {
+        let at = out.len() - back
+        if out[at].images.is_empty() { continue }
+        let left: Vec<Image> = []
+        for image in messages[at].images {
+            taken += image.data.len()
+            if !image.data.is_empty() && taken <= most {
+                left.push(image.clone())
+            } else {
+                out[at].add_words("(The image ${image.name} $GONE)")
+            }
+        }
+        out[at].images = left
+    }
+    out
+}
+
+priv const GONE: str = "was here earlier. Read it again if you need it."

@@ -36,7 +36,7 @@ key     ••••••••••••••••••••••••
 works   the server has 12 models
 ```
 
-Paste the key and press Return. It is not shown, and Ichor tries it before it keeps it. The key goes into the macOS keychain, and the address into `~/.config/ichor/server.json`.
+Paste the key and press Return. It is not shown, and Ichor tries it before it keeps it. Both go into `~/.config/ichor/.env`, which only you can read. The [sandbox](safety.md#what-is-stored) hides that file from the commands that the model runs.
 
 To change them later:
 
@@ -44,11 +44,18 @@ To change them later:
 ichor setup
 ```
 
+You can also write the file yourself:
+
+```text
+ICHOR_ENDPOINT=https://api.example.com/v1
+ICHOR_API_KEY=your-key
+```
+
 A server on your own computer, such as `http://localhost:11434/v1`, needs no key. Every other server has to use `https`.
 
 ### In scripts and on build machines
 
-Where nobody can answer, set the two in the environment. They count before what you entered:
+Where nobody can answer, set the two in the environment. They count before what is in the file:
 
 ```bash
 export ICHOR_ENDPOINT="https://api.example.com/v1"

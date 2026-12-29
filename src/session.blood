@@ -67,6 +67,10 @@ pub struct Session {
     priv passed: Set<str>
     /// How often checks have failed in this task.
     priv rounds: u64
+    /// Images that go along with the next words to the model.
+    priv shown: Vec<Image>
+    /// The server said that the model takes no images.
+    priv is_blind: bool
 }
 
 /// How a task ended.
@@ -110,6 +114,8 @@ pub fn Session.new(folder: str, model: str, tools: [Tool]) -> Session {
         has_changed: false
         passed: Set.new()
         rounds: 0
+        shown: []
+        is_blind: false
     }
 }
 
@@ -166,6 +172,10 @@ pub fn Session.last_words(s: Session) -> str {
 pub fn Session.record(s: Session) -> Record {
     let messages = s.messages.slice(1, s.messages.len())
     let (folder, title, tasks) = (s.folder.clone(), s.title.clone(), s.tasks.clone())
+    // Only the names of images are kept: they are large, and can be read again.
+    for i in 0..messages.len() {
+        for k in 0..messages[i].images.len() { messages[i].images[k].data = "" }
+    }
     Record { folder, title, messages, used: s.used, tasks }
 }
 
@@ -221,6 +231,8 @@ priv fn shortened(messages: Vec<Message>) -> Vec<Message> {
     let out: Vec<Message> = [messages[0].clone()]
     for message in messages[1..] {
         let short = message.clone()
+        for image in message.images { short.add_words("(There was an image: ${image.name})") }
+        short.images = []
         let most = if message.role == .Tool { SHORT_ANSWER } else { SHORT_WORDS }
         if message.words().len() > most { short.content = .Some(start_of(message.words(), most)) }
         if message.tool_calls is .Some(calls) {
@@ -252,6 +264,7 @@ pub fn Session.in_context(s: Session) -> u64 {
     let bytes: u64 = 0
     for message in s.messages[s.counted..] {
         bytes += message.words().len()
+        bytes += message.images.len() * IMAGE_TOKENS * TOKEN
         for call in message.calls() { bytes += call.function.arguments.len() + call.function.name.len() }
     }
     s.context + bytes / TOKEN
@@ -297,6 +310,7 @@ priv fn Session.note(mut s: Session, change: Change) {
 
 /// Goes on with another model. It gets to know all that was said.
 pub fn Session.use_model(mut s: Session, model: Offer) {
+    s.is_blind = false
     s.model = model.name.clone()
     s.room = model.room
 }
@@ -348,7 +362,7 @@ priv const ABOUT_SKILLS: str = """
 pub fn Session.hear(mut s: Session, words: str) {
     let last = s.messages.len() - 1
     if s.messages[last].role == .User {
-        s.messages[last] = Message.new(.User, "${s.messages[last].words()}\n\n$words")
+        s.messages[last].add_words(words)
     } else {
         s.messages.push(Message.new(.User, words))
     }
@@ -367,6 +381,10 @@ pub fn Session.step(mut s: Session) -> Option<Ending>
     let answered = s.ask(s.messages, true)
     if answered is .Err(problem) {
         if problem == .Stopped { return .Some(.Stopped) }
+        if s.has_images() && is_about_images(problem) {
+            s.go_blind()
+            return .None
+        }
         // Only once: when that did not help, the person has to know.
         if !is_too_long(problem) || s.was_too_long { fail problem.clone() }
         s.was_too_long = true
@@ -394,6 +412,11 @@ pub fn Session.step(mut s: Session) -> Option<Ending>
         }
         s.messages.push(Message.answer(call, answer))
     }
+    if !s.shown.is_empty() {
+        let names = [ image.name.clone() for image in s.shown ]
+        s.hear("(This is what you wanted to see: ${std.text.join(names, ", ")})")
+        s.show_images()
+    }
     if s.is_stopped || Stop.is_asked() { .Some(.Stopped) } else { .None }
 }
 
@@ -403,7 +426,8 @@ priv fn Session.ask(mut s: Session, messages: Vec<Message>, is_told: bool) -> st
 {
     let (model, tools) = (s.model.clone(), s.tools.clone())
     let outer = s.outer.clone()
-    let request = Request { model, messages: messages.clone(), tools, outer, is_told }
+    let latest = with_latest_images(messages, MOST_IMAGE_DATA)
+    let request = Request { model, messages: latest, tools, outer, is_told }
     let answered = try Model.complete(request)
     if answered is .Ok(reply) { s.used.add(reply.usage) }
     answered
@@ -441,6 +465,43 @@ priv fn Session.reports_for(mut s: Session, calls: Vec<ToolCall>) -> Map<str, st
         out.insert(ids[i].clone(), "$ABOUT_REPORT\n\n${reports[i].words}")
     }
     out
+}
+
+/// Reads an image, to be shown with the next words to the model.
+pub fn Session.look_at(mut s: Session, whole: str, name: str)
+    needs { Person, std.sys.Fs }
+    fails { ToolError }
+{
+    if s.is_blind { fail ToolError { why: "this model takes no images" } }
+    if is_secret(whole) { fail ToolError { why: "$name may hold secrets, and is not for tools" } }
+    Person.tell(.Uses { tool: .ReadFile, about: name.clone() })
+    s.shown.push(load_image(whole, name)?)
+}
+
+/// Puts the images that wait into the last message, which has to be one of the person.
+pub fn Session.show_images(mut s: Session) {
+    let last = s.messages.len() - 1
+    for image in s.shown { s.messages[last].images.push(image.clone()) }
+    s.shown = []
+}
+
+/// Whether the conversation has images in it now.
+pub fn Session.has_images(s: Session) -> bool { s.messages.any({ message => !message.images.is_empty() }) }
+
+/// Takes all images out, for a model that refuses them, and tells both sides.
+pub fn Session.go_blind(mut s: Session) needs { Person } {
+    s.is_blind = true
+    s.messages = with_latest_images(s.messages, 0)
+    s.hear("(You cannot see images: this model takes none. Say so, and go on without them.)")
+    Person.tell(.Failed { tool: .ReadFile, why: "this model takes no images" })
+}
+
+/// Whether the server refuses a request because of the images in it. Every server says so in its own words.
+priv fn is_about_images(problem: ModelError) -> bool {
+    let .Refused { status, why } = problem else { return false }
+    let words = std.text.lower(why)
+    let is_meant = words.contains("image") || words.contains("vision") || words.contains("multimodal")
+    status >= 400 && status < 500 && status != 429 && is_meant
 }
 
 /// Does what the assistant wants, or says why not.
@@ -516,6 +577,10 @@ priv fn Session.use_tool(mut s: Session, tool: Tool, arguments: str) -> str
     match tool {
         .ReadFile => {
             let given = given_in<ReadArguments>(arguments)?
+            if is_image_name(given.path) {
+                s.look_at(place(s.folder, given.path)?, given.path)?
+                return "(the image comes after this)"
+            }
             Person.tell(.Uses { tool, about: given.path.clone() })
             let text = read_file(s.folder, given)?
             s.known.insert(place(s.folder, given.path)?)
