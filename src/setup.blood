@@ -256,7 +256,7 @@ priv fn keep_server(server: Server, endpoint: str) -> bool needs { std.sys.Fs, s
     lines.push("$URL_SETTING=$endpoint")
     if !server.key.is_empty() { lines.push("$KEY_SETTING=${server.key}") }
     try {
-        std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
+        std.sys.Fs.make_dir_all(folder_of(file) ?? ".")?
         write_only_mine(file, "${std.text.join(lines, "\n")}\n")?
         true
     } catch {

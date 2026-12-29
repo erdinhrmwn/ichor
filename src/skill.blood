@@ -43,7 +43,7 @@ priv fn add_skill(mut all: Vec<Skill>, skill: Skill) {
 priv fn skills_in(place: str, project: str) -> Vec<Skill> needs { std.sys.Fs } {
     let out: Vec<Skill> = []
     for entry in std.sys.Fs.list(place) ?? [] {
-        let folder = (try std.sys.Fs.resolve("$place/${entry.name}")).ok() ?? ""
+        let folder = (try real_path("$place/${entry.name}")).ok() ?? ""
         if folder.is_empty() || !project.is_empty() && !is_below(project, folder) { continue }
         let text = (try text_of("$folder/SKILL.md")).ok() ?? ""
         if skill_from(text, entry.name, folder) is .Some(skill) { out.push(skill) }

@@ -13,14 +13,18 @@ priv const SECRET_ENDINGS: [str; 4] = [".pem", ".key", ".p12", ".keystore"]
 /// Refuses what is outside, also by way of a link, and what holds secrets.
 priv fn place(folder: str, path: str) -> str needs { std.sys.Fs } fails { ToolError } {
     if path.is_empty() { fail ToolError { why: "the path is empty" } }
-    let whole = std.path.normalize(if path.starts_with("/") { path.clone() } else { "$folder/$path" })
+    let given = slashed(path)
+    if std.os.target() is .Windows && is_misleading(given) {
+        fail ToolError { why: "$path is not what it seems to be on Windows" }
+    }
+    let whole = std.path.normalize_in(.Posix, if is_full(given) { given } else { "$folder/$given" })
     if !is_below(folder, whole) { fail ToolError { why: "$path is outside of the project" } }
     if is_secret(whole) { fail ToolError { why: "$path may hold secrets, and is not for tools" } }
 
     // What does not exist yet cannot be a link, but a folder above it can.
     let known = whole.clone()
-    while !is_there(known) && known != folder { known = std.path.parent(known) ?? folder.clone() }
-    let real = std.sys.Fs.resolve(known) catch {
+    while !is_there(known) && known != folder { known = folder_of(known) ?? folder.clone() }
+    let real = real_path(known) catch {
         std.sys.IoError { .. } => fail ToolError { why: "$path cannot be looked up" }
     }
     if !is_below(folder, real) { fail ToolError { why: "$path leads outside of the project" } }
@@ -47,7 +51,7 @@ priv fn is_below(folder: str, path: str) -> bool { path == folder || path.starts
 
 /// Whether a file is likely to hold keys or passwords, by its name.
 priv fn is_secret(path: str) -> bool {
-    let name = std.text.lower(std.path.file_name(path) ?? "")
+    let name = std.text.lower(std.path.file_name_in(.Posix, path) ?? "")
     let is_example = name.ends_with(".example") || name.ends_with(".sample")
     if name.starts_with(".env.") { return !is_example }
     SECRETS.any({ secret => secret == name }) || SECRET_ENDINGS.any({ ending => name.ends_with(ending) })

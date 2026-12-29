@@ -3,11 +3,14 @@
 <div class="claim">
 <h1 class="badge">Ichor</h1>
 <p class="tagline">A coding agent for the terminal that <a class="stamp" href="safety.html#what-needs-your-yes">asks first</a>. Works with <a class="stamp" href="start.html#tell-it-where-your-model-is">any model</a> behind an OpenAI-compatible server. <a class="stamp" href="use.html#checks">Checks its work</a> with your own tests, and keeps commands in a <a class="stamp" href="safety.html#the-sandbox">sandbox</a> when you want that.</p>
-<p class="state"><em>Early.</em> For macOS and Linux, and for Windows by way of WSL.</p>
+<p class="state"><em>Early.</em> For macOS, Linux and Windows.</p>
 
 <div class="tabs" data-tabs aria-label="Set up Ichor">
 <div data-tab="Install">
 <pre><code>curl -fsSL https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.sh | sh</code></pre>
+</div>
+<div data-tab="On Windows" data-windows>
+<pre><code>irm https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.ps1 | iex</code></pre>
 </div>
 <div data-tab="Connect">
 <pre><code>ichor setup</code></pre>
@@ -23,10 +26,12 @@ ichor</code></pre>
 <div class="session" id="session" role="region" aria-label="An example session">
 <div class="lines" aria-live="polite">
 <p class="task"><span class="sign">›</span> The discount is added to the price. Fix it.</p>
-<p class="quiet"><span class="verb">read</span> src/price.ts</p>
+<p class="quiet"><span class="verb">read</span> src/price.js</p>
+<p class="quiet"><span class="verb">read</span> test/price.test.js</p>
+<p class="says">The total grows with the discount. Line 2 has the wrong sign.</p>
 <div class="card">
-<p class="card-top"><b>change</b> <strong>src/price.ts</strong></p>
-<pre tabindex="0" aria-label="The change"><code><span class="quiet">1  </span> <i>export function</i> total(price: <i>number</i>, discount: <i>number</i>) {
+<p class="card-top"><b>change</b> <strong>src/price.js</strong></p>
+<pre tabindex="0" aria-label="The change"><code><span class="quiet">1  </span> <i>function</i> total(price, discount) {
 <span class="removed">2 -   return price + discount</span>
 <span class="added">2 +</span>   <i>return</i> price - discount
 <span class="quiet">3  </span> }</code></pre>
@@ -50,7 +55,7 @@ ichor</code></pre>
 <p class="says">Line 2 added the discount. It subtracts it now, and both tests pass.</p>
 </div>
 <p class="answer" data-part="change-refused" hidden><span class="verb">allow?</span> no</p>
-<p class="says" data-part="untouched" hidden>I left the file as it is. The mistake is in line 2 of src/price.ts: it adds the discount, and should subtract it.</p>
+<p class="says" data-part="untouched" hidden>I left the file as it is. The mistake is in line 2 of src/price.js: it adds the discount, and should subtract it.</p>
 <p class="answer" data-part="run-refused" hidden><span class="verb">allow?</span> no</p>
 <p class="says" data-part="unchecked" hidden>Line 2 subtracts the discount now. I have not checked it, because the tests did not run.</p>
 </div>

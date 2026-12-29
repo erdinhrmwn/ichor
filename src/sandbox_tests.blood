@@ -21,7 +21,20 @@ priv fn told_by(home: str, line: str) -> str
     run_fenced("$home/project", line, .Sandbox)?.0
 }
 
+test "a command runs in the real shell of this system" {
+    provide { std.sys.Host, Stop.Never, Person.Willing } {
+        let folder = real_path(".")?
+        let (output, end) = run_fenced(folder, "echo 'hé llo'", .Open)?
+        assert output == "hé llo" && end == "exit status 0"
+        assert run_fenced(folder, "exit 3", .Open)?.1 == "exit status 3"
+        let with_ci = with_variable("CI", "true", "git --version")
+        assert run_fenced(folder, with_ci, .Open)?.0.contains("git version")
+        assert run_fenced(folder, "git no-such-command", .Open)?.1 != "exit status 0"
+    }
+}
+
 test "the sandbox of this system holds" {
+    if !has_sandbox() { return }
     provide { std.sys.Host } {
         // Not in a temporary folder, as commands may write to those.
         let home = "${std.sys.Fs.resolve(home())?}/.ichor-test-${std.sys.Process.pid()}"

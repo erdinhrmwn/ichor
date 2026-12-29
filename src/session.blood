@@ -702,7 +702,7 @@ priv fn Session.check(mut s: Session, words: str) -> Option<Ending>
         if !is_wanted || s.passed.contains(command) { continue }
         has_run = true
         // Many programs that watch files or draw a lot do less of that when they see this.
-        let done = run_timed(s.folder, "CI=true $command", fence) catch {
+        let done = run_timed(s.folder, with_variable("CI", "true", command), fence) catch {
             ToolError { why } => {
                 Person.tell(.Failed { tool: .Run, why: "$command: $why" })
                 if Stop.is_asked() { return .Some(.Stopped) }

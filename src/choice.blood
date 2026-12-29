@@ -81,7 +81,7 @@ priv fn remember(place: str, model: Offer) needs { std.sys.Fs, std.sys.Env, std.
     all.rooms.insert(model.name.clone(), model.room)
     let file = choices_file()
     try {
-        std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
+        std.sys.Fs.make_dir_all(folder_of(file) ?? ".")?
         std.sys.write_text(file, std.json.encode_pretty(all))?
     } catch {
         std.sys.IoError { kind, .. } => {

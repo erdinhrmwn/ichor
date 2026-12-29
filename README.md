@@ -5,17 +5,21 @@ model behind a server that is compatible with OpenAI.
 
 **It asks before it changes a file or runs a command.** The program sees to that, and not the model.
 
-> Early. For macOS and Linux, and for Windows by way of WSL.
+> Early. For macOS, Linux and Windows.
 
 ## Begin
 
-You need macOS 15 on an Apple chip, or [Linux](docs/start.md#linux), and a key for a server that is compatible with OpenAI.
+You need macOS 15 on an Apple chip, [Linux](docs/start.md#linux) or [Windows](docs/start.md#windows), and a key for a server that is compatible with OpenAI.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.sh | sh
 ```
 
-That puts it into `~/.local/bin`. Run it again to update.
+That puts it into `~/.local/bin`. Run it again to update. On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.ps1 | iex
+```
 
 Then start it in the folder of a project:
 
@@ -61,6 +65,7 @@ ICHOR_FROM="file://$PWD/dist" ./install.sh
 | `guard.blood` | which files are allowed |
 | `voice.blood`, `card.blood` | what goes on while it works, and cards for changes and commands |
 | `markdown.blood` | answers in Markdown, as a terminal can show them |
+| `system.blood` | what differs between macOS, Linux and Windows |
 | `sandbox.blood` | what is around a command: nothing, or the sandbox of the system |
 | `image.blood` | images that the model gets to see |
 | `mention.blood`, `settings.blood` | files named with `@`, and what is shown |

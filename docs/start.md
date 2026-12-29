@@ -6,11 +6,13 @@ Ichor runs on:
 |---|---|
 | macOS | macOS 15 or later, on an Apple chip |
 | Linux | glibc 2.34 or later, such as Ubuntu 22.04 or Debian 12. For x86-64 and ARM |
-| Windows | [WSL 2](#windows), with the version for Linux in it |
+| Windows | [64-bit Windows 10 or 11](#windows) |
 
 You also need a server that is compatible with OpenAI.
 
 ## Install it
+
+On macOS and Linux. [On Windows](#windows) it is another command.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.sh | sh
@@ -46,7 +48,22 @@ sudo apparmor_parser -r /etc/apparmor.d/bwrap
 
 ### Windows
 
-There is no version for Windows itself yet. Ichor works in [WSL 2](https://learn.microsoft.com/windows/wsl/install), the Linux inside Windows. Open it, and follow the steps for Linux.
+In PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.ps1 | iex
+```
+
+That puts `ichor.exe` into `%LOCALAPPDATA%\Programs\Ichor`, and adds the folder to your `PATH`. Open a new terminal afterwards. [Windows Terminal](https://aka.ms/terminal) shows Ichor best.
+
+The program is not signed. If Windows warns you about it, compare what you downloaded with `SHA256SUMS` in the [release](https://github.com/erdinhrmwn/ichor/releases/latest). The installer has done that already.
+
+Some things are different on Windows:
+
+- Commands run in Windows PowerShell, and not in a Unix shell.
+- There is no [sandbox](safety.md#the-sandbox) yet. So `ichor --sandbox` does not start, and `ichor --yes` changes files but runs no commands.
+
+For the sandbox, use Ichor in [WSL 2](https://learn.microsoft.com/windows/wsl/install), the Linux inside Windows, and follow the steps for Linux there.
 
 ### Build it yourself
 
@@ -76,7 +93,7 @@ ichor setup
 
 You can also write the file yourself:
 
-```text
+```ini
 ICHOR_ENDPOINT=https://api.example.com/v1
 ICHOR_API_KEY=your-key
 ```

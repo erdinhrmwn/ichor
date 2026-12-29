@@ -42,8 +42,13 @@ priv const ABOUT_SANDBOX: str = """
     needs it, such as installing packages.
     """
 
+priv const ABOUT_POWERSHELL: str = "The shell is Windows PowerShell 5.1: write for that, and not for sh."
+
 /// How the model is told of commands. Only in the sandbox is there something to ask for.
 pub fn about_commands(is_fenced: bool) -> (str, str) {
+    if std.os.target() is .Windows {
+        return ("$ABOUT_RUN $ABOUT_POWERSHELL", Tool.Run.schema())
+    }
     if !is_fenced { return (ABOUT_RUN, Tool.Run.schema()) }
     let more = if std.os.target() is .Linux {
         " What it starts in the background ends with it, and /tmp is empty each time."

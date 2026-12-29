@@ -17,9 +17,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+        runner: [macos-15, ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,7 +50,16 @@ jobs:
           objdump -T ichor | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
 
       - name: Install it from the packed files
+        if: runner.os != 'Windows'
         run: ICHOR_FROM="file://$PWD/dist" ICHOR_BIN="$RUNNER_TEMP/bin" ./install.sh
+
+      - name: Install it from the packed files, on Windows
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:ICHOR_FROM = Join-Path $PWD 'dist'
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          & "$env:LOCALAPPDATA\Programs\Ichor\ichor.exe" --version
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -71,7 +83,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           cat built/*/SHA256SUMS > SHA256SUMS
-          mv built/*/ichor-*.tar.gz .
+          mv built/*/ichor-*.* .
           sha256sum -c SHA256SUMS
-          gh release create "$TAG" ichor-*.tar.gz SHA256SUMS \
+          gh release create "$TAG" ichor-*.* SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --title "Ichor ${TAG#v}" --generate-notes

@@ -23,7 +23,13 @@ priv fn change_settings(theme: Theme) needs { std.sys.Fs, std.sys.Env, std.sys.S
         let now = settings()
         let thinking = if now.shows_thoughts { "shown, where the server sends it" } else { "hidden" }
         let sandbox = about_fence(now.uses_sandbox)
-        let menu = Menu.with_abouts(["thinking", "sandbox"], [thinking.clone(), sandbox.clone()])
+        let names: Vec<str> = ["thinking"]
+        let abouts: Vec<str> = [thinking.clone()]
+        if has_sandbox() {
+            names.push("sandbox")
+            abouts.push(sandbox.clone())
+        }
+        let menu = Menu.with_abouts(names, abouts)
         let .Some(number) = choose(theme, "set", "Enter switches, Ctrl-C leaves", move menu) else {
             say("\n${noted(theme, "thinking", thinking)}${noted(theme, "sandbox", sandbox)}")
             return
@@ -35,7 +41,7 @@ priv fn change_settings(theme: Theme) needs { std.sys.Fs, std.sys.Env, std.sys.S
         }
         let file = settings_file()
         try {
-            std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
+            std.sys.Fs.make_dir_all(folder_of(file) ?? ".")?
             std.sys.write_text(file, std.json.encode_pretty(now))?
         } catch {
             std.sys.IoError { kind, .. } => {
