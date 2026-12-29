@@ -71,7 +71,7 @@ test "an agent that helps cannot write, and reports when its time is over" {
 
 priv fn an_order() -> Order {
     let (server, key) = ("https://a.example/v1", "k")
-    Order { server, key, folder: "/project", model: "m", room: 0, task: "Look" }
+    Order { server, key, folder: "/project", model: "m", room: 0, task: "Look", limit: 250_000 }
 }
 
 test "what agents say to each other fits into one line" {
@@ -107,8 +107,8 @@ test "an agent gets one answer more when its tokens are used up, and not as many
     } {
         std.sys.Fs.make_dir_all("/project")?
         let report = help(helper_for(an_order()), "Look for ever")
-        // Three answers reach the limit of 400 000, and the fourth is for the report.
-        assert report.steps == 4 && report.used.total() == 600_000
+        // One more look and the report would be too much after the first answer, so it reports.
+        assert report.steps == 2 && report.used.total() == 300_000
     }
 }
 
@@ -149,5 +149,42 @@ test "a person sees by its title what each agent looks for, also when it reports
         let _ = s.work("Audit it")?
         assert std.sys.Fs.read_text("/begun")? == "the core,Read-only audit of the rest"
         assert std.sys.Fs.read_text("/reported")? == "the core,Read-only audit of the rest,"
+    }
+}
+
+test "agents share what is left, and never take more than half of it" {
+    let s = session()
+    assert s.share_for_helpers(1) == EACH_HELPER && s.share_for_helpers(4) == ALL_HELPERS / 4
+    s.used.prompt_tokens = 1_800_000
+    assert s.share_for_helpers(2) == 50_000 && s.share_for_helpers(4) < LEAST_SHARE
+    s.used.prompt_tokens = 9_000_000
+    assert s.share_for_helpers(1) == 0
+}
+
+test "one step does not read more than fits, but every call has its answer" {
+    let page = "words of a file. ".repeat(3_000)
+    let ask = calls("read_file", "{\"path\":\"a.txt\"}")
+    let many: Vec<ToolCall> = []
+    for number in 0..8 { many.push(ToolCall { id: "c$number", ..ask.calls()[0].clone() }) }
+    ask.tool_calls = .Some(many)
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Nobody,
+        Helpers.Nobody,
+        Jobs.Nobody,
+        Model.Script([ask, says("Done.")].to_vec()),
+        Person.Willing,
+    } {
+        std.sys.Fs.make_dir_all("/project")?
+        std.sys.write_text("/project/a.txt", page)?
+        let h = helper_for(an_order())
+        assert help(h.clone(), "Look").words == "Done."
+        let _ = h.work("Look")?
+        let answers = [ one.words() for one in h.messages if one.role == .Tool ]
+        assert answers.len() == 8 && answers[0].contains(page) && answers[1] == "error: $ENOUGH_AT_ONCE"
     }
 }

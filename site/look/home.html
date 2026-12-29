@@ -91,10 +91,12 @@ agent   reported after 6 answers, 18.2k tokens</span></code></pre>
 only plans</span></code></pre>
 </div>
 <div>
-<h3><a href="use.html#show-it-an-image">Sees what you see</a></h3>
-<p>Drag a screenshot into the terminal, or name it with <code>@</code>. Your model has to support images.</p>
-<pre><code><b>›</b> Why is the button cut off in @shot.png?
-<span class="quiet">read    shot.png</span></code></pre>
+<h3><a href="use.html#in-your-editor">Works in your editor</a></h3>
+<p>Zed and other editors with the Agent Client Protocol show what it does, and ask you there for each change.</p>
+<pre><code><span class="quiet">"Ichor": {
+  "type": "custom",
+  "command": "ichor", "args": ["acp"]
+}</span></code></pre>
 </div>
 <div>
 <h3><a href="extend.html">Knows your setup</a></h3>

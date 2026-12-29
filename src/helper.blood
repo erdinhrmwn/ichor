@@ -10,7 +10,12 @@ namespace ichor
 priv const MOST_HELPERS: u64 = 4
 /// No order is longer.
 priv const LONGEST_ORDER: u64 = 1_000_000
-priv const HELPER_LIMITS: Limits = Limits { turns: 25, tokens: 400_000 }
+/// Tokens for all agents that are sent out at once, for each of them, and what it takes to begin at all.
+priv const ALL_HELPERS: u64 = 600_000
+priv const EACH_HELPER: u64 = 250_000
+priv const LEAST_SHARE: u64 = 30_000
+priv const HELPER_LIMITS: Limits = Limits { turns: 25, tokens: EACH_HELPER, per_step: 40_000 }
+priv const LONGEST_REPORT: u64 = 20_000
 
 priv const HELPER_INSTRUCTIONS: str = """
     You are an agent that looks something up in a project for another agent. You can read and search files,
@@ -38,24 +43,37 @@ pub struct Report { pub words: str, pub used: Usage, pub steps: u64 }
 
 /// Lets agents work. A session asks for them, and does not know how they are run.
 pub service Helpers {
-    /// The reports come in the order of the tasks.
-    fn ask(asking: Session, tasks: Vec<str>) -> Vec<Report>
+    /// The reports come in the order of the tasks. None may use more tokens than the limit.
+    fn ask(asking: Session, tasks: Vec<str>, limit: u64) -> Vec<Report>
 }
 
 /// For agents that help already, and for whoever has none.
 pub layer Helpers.Nobody: Helpers {
-    fn ask(_asking: Session, tasks: Vec<str>) -> Vec<Report> {
+    fn ask(_asking: Session, tasks: Vec<str>, _limit: u64) -> Vec<Report> {
         [ Report { words: "There is no agent to ask.", used: Usage {}, steps: 0 } for _ in tasks ]
     }
 }
 
 /// What a helping agent is told, in one line. The key goes this way, and never as an argument.
 @derive(std.Json)
-priv struct Order { server: str, key: str, folder: str, model: str, room: u64, task: str }
+priv struct Order {
+    server: str
+    key: str
+    folder: str
+    model: str
+    room: u64
+    task: str
+    limit: u64
+}
 
 /// What it says back, a line each time.
 @derive(std.Json)
-priv struct HelperLine { looks_at: str = "", report: Option<Report> = .None }
+priv struct HelperLine {
+    looks_at: str = ""
+    /// All that it has used so far.
+    tokens: u64 = 0
+    report: Option<Report> = .None
+}
 
 /// Seconds that agents get to stop by themselves.
 priv const LAST_SECONDS: u64 = 2
@@ -68,18 +86,20 @@ priv linear struct Helping {
     is_over: bool
     /// Which of the tasks it has.
     number: u64
+    /// What it has used so far.
+    tokens: u64
 }
 
 /// Starts Ichor again for each task, with the same server.
 pub layer Helpers.Live(move server: Server): Helpers
     needs { Person, Stop, std.sys.Process, std.sys.Env, std.sys.Clock }
 {
-    fn ask(asking: Session, tasks: Vec<str>) -> Vec<Report> {
+    fn ask(asking: Session, tasks: Vec<str>, limit: u64) -> Vec<Report> {
         let nothing = Report { words: "The agent ended without a report.", used: Usage {}, steps: 0 }
         let out = [ nothing.clone() for _ in tasks ]
         let running = Vec.new_linear<Helping>()
         for i in 0..tasks.len() {
-            match try start_helping(server.order(asking, tasks[i]), i) {
+            match try start_helping(server.order(asking, tasks[i], limit), i) {
                 .Ok(one) => running.push_linear(move one)
                 .Err(problem) => out[i].words = "The agent did not start: ${problem.kind}"
             }
@@ -94,7 +114,7 @@ pub layer Helpers.Live(move server: Server): Helpers
     }
 }
 
-pub fn Server.order(s: Server, asking: Session, task: str) -> Order {
+pub fn Server.order(s: Server, asking: Session, task: str, limit: u64) -> Order {
     let offer = asking.offer()
     Order {
         server: s.base.clone()
@@ -103,6 +123,7 @@ pub fn Server.order(s: Server, asking: Session, task: str) -> Order {
         model: offer.name
         room: offer.room
         task: task.clone()
+        limit
     }
 }
 
@@ -118,7 +139,8 @@ priv fn start_helping(order: Order, number: u64) -> Helping
     let child = std.sys.spawn_io(command, how)?
     child.write_all("${std.json.encode(order)}\n") ?? ()
     child.close_stdin()
-    Helping { child: move child, rest: std.bytes.Bytes.new(), report: .None, is_over: false, number }
+    let rest = std.bytes.Bytes.new()
+    Helping { child: move child, rest, report: .None, is_over: false, number, tokens: 0 }
 }
 
 /// Keeps the person informed until all have ended, or have had their time to stop.
@@ -126,6 +148,7 @@ priv fn watch_helpers(mut running: Vec<Helping>)
     needs { Person, Stop, std.sys.Process, std.sys.Clock }
 {
     let last: Option<u64> = .None
+    let spent: u64 = 0
     loop () {
         let left: u64 = 0
         for i in 0..running.len_linear() {
@@ -145,6 +168,12 @@ priv fn watch_helpers(mut running: Vec<Helping>)
         for i in 0..running.len_linear() {
             if !running[i].is_over { listen_to(mut running[i], GLANCE / left) }
         }
+        let tokens: u64 = 0
+        for i in 0..running.len_linear() { tokens += running[i].tokens }
+        if tokens != spent {
+            spent = tokens
+            Person.tell(.Spent { tokens })
+        }
         continue()
     }
 }
@@ -159,12 +188,15 @@ priv fn listen_to(mut one: Helping, patience: u64) needs { Person } {
     while take_line(mut one.rest) is .Some(line) {
         let said = std.json.decode<HelperLine>(line) ?? HelperLine {}
         if !said.looks_at.is_empty() { Person.tell(.Looks(said.looks_at)) }
+        if said.tokens > 0 { one.tokens = said.tokens }
         if said.report.is_some() { one.report = said.report.clone() }
     }
 }
 
 /// How Ichor is told that it is a helping agent.
 priv const HELPER_OPTION: str = "--agent"
+/// Starts Ichor as one conversation of an editor.
+priv const TALKER_OPTION: str = "--talk"
 
 /// All that such a program does: reads its order, looks, and reports.
 priv fn work_as_helper() -> u8
@@ -207,6 +239,7 @@ priv fn helper_for(order: Order) -> Session {
     h.messages = [Message.new(.System, "$HELPER_INSTRUCTIONS\nThe folder of the project is ${order.folder}.")]
     h.use_model(Offer { name: order.model.clone(), room: order.room })
     h.limits = HELPER_LIMITS
+    h.limits.tokens = order.limit
     h
 }
 
@@ -226,20 +259,49 @@ priv fn help(move h: Session, task: str) -> Report
     }
 {
     h.begin(task)
+    match h.look_until_done() {
+        .Ok(.Answered(words)) => h.report(words)
+        .Ok(.Stopped) => h.report("The person stopped it.")
+        .Ok(_) => h.report("It ran out of time. Its last words: ${h.last_words()}")
+        .Err(problem) => h.report("It failed: ${words_of(problem)}")
+    }
+}
+
+/// Goes on until there is an answer. At the limit it is asked once for what was found until then, so that it
+/// was not for nothing.
+pub fn Session.look_until_done(mut s: Session) -> std.Result<Ending, ModelError>
+    needs {
+        Model,
+        Person,
+        Stop,
+        Outer,
+        Helpers,
+        Jobs,
+        std.sys.Fs,
+        std.sys.Process,
+        std.sys.Env,
+        std.sys.Clock,
+    }
+{
     let is_last = false
     loop () {
-        match try h.step() {
+        // One more look, and then the report, each read all that is known.
+        let has_room = s.used.counted() + 2 * s.in_context() < s.limits.tokens
+        let next: std.Result<Option<Ending>, ModelError> = .Ok(.Some(.OutOfTokens))
+        if has_room || is_last { next = try s.step() }
+        Person.tell(.Spent { tokens: s.used.total() })
+        match next {
             .Ok(.None) => continue
-            .Ok(.Some(.Answered(words))) => return h.report(words)
-            .Ok(.Some(.Stopped)) => return h.report("The person stopped it.")
-            .Ok(.Some(_)) => {}
-            .Err(problem) => return h.report("It failed: ${words_of(problem)}")
+            .Err(problem) => return .Err(problem.clone())
+            .Ok(.Some(ending)) => {
+                let is_over = ending is .Answered(_) || ending is .Stopped
+                if is_over || is_last { return .Ok(ending.clone()) }
+            }
         }
-        if is_last { return h.report("It ran out of time. Its last words: ${h.last_words()}") }
-        // Exactly one more answer for what was found until now, however many tokens that takes.
         is_last = true
-        h.limits = Limits { turns: h.turns + 1, tokens: std.u64.MAX }
-        h.hear(REPORT_NOW)
+        s.limits.turns = s.turns + 1
+        s.limits.tokens = std.u64.MAX
+        s.hear(REPORT_NOW)
         continue()
     }
 }
@@ -257,5 +319,6 @@ pub layer Person.OnPipe: Person needs { std.sys.Stdio } {
         if event is .Uses { tool, about } {
             say("${std.json.encode(HelperLine { looks_at: "${short_name(tool)} $about" })}\n")
         }
+        if event is .Spent { tokens } { say("${std.json.encode(HelperLine { tokens })}\n") }
     }
 }

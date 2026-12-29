@@ -46,6 +46,9 @@ pub layer Person.InLines(move folder: str): Person needs { std.sys.Stdio } {
                 let text = std.sync.Mutex.with(words) { mut w => without_next(w).trim() }
                 if !text.is_empty() { say_line(EventLine { kind: "text", text: .Some(text) }) }
             }
+            .Changed { change, .. } => {
+                if line_of_question(folder, .Change(change.clone())) is .Some(line) { say_line(line) }
+            }
             other => if line_of_event(other) is .Some(line) { say_line(line) }
         }
     }

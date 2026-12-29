@@ -34,7 +34,7 @@ The first time it asks for the address of your server and the key, which it keep
 | | |
 |---|---|
 | [Get started](docs/start.md) | installing, settings, and what to do when something goes wrong |
-| [Everyday use](docs/use.md) | questions, modes, checks, commands and keys |
+| [Everyday use](docs/use.md) | questions, modes, checks, commands and keys, also in your editor |
 | [Safety](docs/safety.md) | what needs your yes, and what Ichor does not protect you from |
 | [Rules, skills and tool servers](docs/extend.md) | teaching it something new, and hooks |
 | [The exam](exam/README.md) | ten tasks to try it with a real model, also beside other agents |
@@ -57,6 +57,8 @@ blood build ichor.main -o ichor
 ICHOR_FROM="file://$PWD/dist" ./install.sh
 ```
 
+After a release, `release packages FILE` writes what Homebrew and Winget need, from the `SHA256SUMS` of that release.
+
 | File in `src/` | |
 |---|---|
 | `session.blood` | one agent at work, with a conversation, tools, rights and limits of its own |
@@ -69,6 +71,8 @@ ICHOR_FROM="file://$PWD/dist" ./install.sh
 | `rules.blood`, `hooks.blood` | `AGENTS.md`, files kept away, and commands of the person that run by themselves |
 | `worktree.blood` | work beside the project |
 | `lines.blood` | events as lines of JSON |
+| `acp.blood`, `acp_client.blood` | the way to an editor, and what a conversation shares with it |
+| `acp_session.blood`, `acp_person.blood` | a conversation in an editor, and what the person sees of it |
 | `update.blood` | new versions of Ichor |
 | `guard.blood` | which files are allowed |
 | `voice.blood`, `card.blood` | what goes on while it works, and cards for changes and commands |

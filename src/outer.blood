@@ -181,8 +181,9 @@ priv fn no_servers() -> std.sync.Mutex<Held> {
 
 priv fn end_servers(move held: std.sync.Mutex<Held>) needs { std.sys.Process } {
     let Held { servers, far } = std.sync.Mutex.into_inner(move held)
-    for one in far { leave(one) }
+    // Those on this computer first, as nobody waits long for a program that ends.
     servers.drain_with { move server => end_server(move server) }
+    for one in far { leave(one) }
 }
 
 priv fn end_server(move server: OuterServer) needs { std.sys.Process } {

@@ -11,6 +11,8 @@ pub service Person {
     fn tell(event: Event)
     /// What the person wrote while the session worked, for its next step. Commands wait until the end.
     fn written() -> Vec<str> { [] }
+    /// What they chose outside of the conversation, which counts from its next step on.
+    fn wishes() -> Option<Wishes> { .None }
     /// All that they wrote and nobody has taken, once the task is over.
     fn left_over() -> LeftOver { LeftOver {} }
 }
@@ -107,6 +109,8 @@ pub enum Event {
     /// The next words, which may be a part of one.
     Says(str)
     Ends
+    /// Old answers of tools are no longer sent along.
+    LeavesOut { tokens: u64 }
     /// The conversation got too long for the model, and is summed up.
     SumsUp
     /// The connection was lost, and the answer begins again from the start after some seconds.
@@ -115,6 +119,8 @@ pub enum Event {
     Switches { model: str, why: str }
     /// The server takes no wish for how much is thought.
     TakesNoEffort
+    /// A file was changed without a question.
+    Changed { change: Change, folder: str }
     /// It uses a tool.
     Uses { tool: Tool, about: str }
     /// A command has ended, after so many tenths of a second.
@@ -127,6 +133,8 @@ pub enum Event {
     HelpersBegin(Vec<str>)
     /// What one of them looks at.
     Looks(str)
+    /// What all of them have used so far.
+    Spent { tokens: u64 }
     /// One of them has reported.
     Reported { title: str, steps: u64, tokens: u64 }
     /// What became of a server for tools.

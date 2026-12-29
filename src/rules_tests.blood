@@ -50,3 +50,18 @@ test "the rules of the person stand before those of the project" {
         assert own < words.find(RULES_TITLE)?
     }
 }
+
+test "nothing gets around what is kept away, and rules that cannot be read stop everything" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        write_files("/project", ["private/x.txt", "open.txt"])?
+        std.sys.write_text("/project/.ichorignore", "\u{feff}private/\n")?
+        std.sys.Fs.symlink("/project/private", "/project/current")?
+        assert (try place("/project", "private/x.txt")).is_err()
+        assert (try place("/project", "current/x.txt")).is_err()
+        assert (try place("/project", "open.txt")).is_ok()
+        // As PowerShell writes it: UTF-16.
+        std.sys.Fs.write("/project/.ichorignore", [255, 254, 112, 0, 10, 0])?
+        assert (try place("/project", "open.txt")) is .Err(ToolError { why }) && why.contains("UTF-8")
+        assert (try files_below("/project", ".")).is_err()
+    }
+}

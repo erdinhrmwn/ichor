@@ -1,0 +1,288 @@
+/// One conversation in an editor, from its first request until the editor leaves.
+namespace ichor
+
+/// Servers for tools that the editor names. A program has `command`, and one behind an address has `url`.
+@derive(std.Json)
+priv struct AcpServer {
+    name: str = ""
+    command: str = ""
+    args: Vec<str> = []
+    env: Vec<AcpPair> = []
+    url: str = ""
+    headers: Vec<AcpPair> = []
+}
+
+@derive(std.Json)
+priv struct AcpPair { name: str, value: str }
+
+@derive(std.Json)
+priv struct AcpBeginning {
+    cwd: str
+    @std.Json(rename: "mcpServers")
+    servers: Vec<AcpServer> = []
+}
+
+@derive(std.Json)
+priv struct AcpPrompt { prompt: Vec<AcpBlock> = [] }
+
+/// A piece of what the person wrote or attached.
+@derive(std.Json)
+priv struct AcpBlock {
+    @std.Json(rename: "type")
+    kind: str = ""
+    text: str = ""
+    data: str = ""
+    uri: str = ""
+    name: str = ""
+    resource: Option<AcpResource> = .None
+}
+
+@derive(std.Json)
+priv struct AcpResource { uri: str = "", text: Option<str> = .None }
+
+/// A conversation, as the program that Ichor starts for it. A thread of its own listens to the editor.
+priv fn talk_to_editor(number: u64, id: str, server: Server, is_fenced: bool) -> u8
+    needs {
+        Client,
+        std.tasks.Tasks,
+        std.sys.Fs,
+        std.sys.Process,
+        std.sys.Signals,
+        std.sys.Env,
+        std.sys.Stdio,
+        std.sys.Clock,
+    }
+{
+    scope {
+        let listener = fork { listen_to_client() }
+        if Client.next() is .Some(first) { begin_talk(number, id, first, server, is_fenced) }
+        std.tasks.Task.join_ok(move listener)
+    }
+    0
+}
+
+priv fn begin_talk(number: u64, id: str, first: jsonrpc.Request, server: Server, is_fenced: bool)
+    needs {
+        Client,
+        std.sys.Fs,
+        std.sys.Process,
+        std.sys.Signals,
+        std.sys.Env,
+        std.sys.Stdio,
+        std.sys.Clock,
+    }
+{
+    let beginning = first.decode_params<AcpBeginning>() catch {
+        problem => {
+            refuse(first.id, problem)
+            return
+        }
+    }
+    let folder = project_at(slashed(beginning.cwd)) catch {
+        ToolError { why } => {
+            refuse(first.id, jsonrpc.RpcError.invalid_params(why))
+            return
+        }
+    }
+    provide {
+        Stop.ByEditor,
+        Person.InEditor(number, id.clone(), folder.clone()),
+        Model.Live(server.clone()),
+        Helpers.Live(server.clone()),
+        Jobs.Live,
+        Outer.Live,
+    } {
+        let place = server.base.clone()
+        let desk = Desk { server: place, folder, theme: Theme.none(), is_fenced, began: id.clone() }
+        desk.is_for_program = true
+        desk.more_servers = [ plan_from(one) for one in beginning.servers ]
+        converse(number, first, mut desk)
+    }
+}
+
+priv fn plan_from(server: AcpServer) -> ServerPlan {
+    ServerPlan {
+        name: server.name.clone()
+        address: server.url.clone()
+        headers: [ (one.name.clone(), one.value.clone()) for one in server.headers ]
+        command: server.command.clone()
+        args: server.args.clone()
+        env: [ (one.name.clone(), one.value.clone()) for one in server.env ]
+        is_from_project: false
+    }
+}
+
+/// Works on what the person asks for, one task after the other.
+priv fn converse(number: u64, first: jsonrpc.Request, mut desk: Desk)
+    needs {
+        Client,
+        Model,
+        Person,
+        Stop,
+        Outer,
+        Helpers,
+        Jobs,
+        std.sys.Fs,
+        std.sys.Process,
+        std.sys.Env,
+        std.sys.Stdio,
+        std.sys.Clock,
+    }
+{
+    let offers = Model.offers() catch {
+        problem => {
+            refuse(first.id, jsonrpc.RpcError.internal_error(words_of(problem)))
+            return
+        }
+    }
+    let known = choices().models.lookup(desk.server) ?? ""
+    let model = first_model(offers, known) ?? model_named(known)
+    if model.name.is_empty() {
+        refuse(first.id, jsonrpc.RpcError.internal_error("the server has no models"))
+        return
+    }
+    let session = begin(desk.folder, model, desk.is_fenced)
+    session.leave_out(.AskPerson)
+    session.spare = spare_model(desk.server)
+
+    let is_loading = first.method == "session/load"
+    if is_loading {
+        let kept = records_of(desk.folder)
+        let found = [ one.record.clone() for one in kept if one.began == desk.began ]
+        if found.is_empty() {
+            refuse(first.id, jsonrpc.RpcError.invalid_params(UNKNOWN_SESSION.clone()))
+            return
+        }
+        session.resume(found[0])
+        for what in session.replay(number) { tell_client(desk.began, what) }
+    }
+    let wishes = Wishes { mode: .Ask, model, effort: session.effort }
+    Client.offer(offers)
+    Client.wish(wishes)
+    let about = Fields {}.with("modes", modes_of(wishes)).with("configOptions", options_of(wishes, offers))
+    answer(first.id, if is_loading { about.done() } else { about.word("sessionId", desk.began).done() })
+    tell_client(desk.began, commands_for(session.skills))
+
+    while Client.next() is .Some(request) {
+        let given = request.decode_params<AcpPrompt>() ?? AcpPrompt {}
+        let (words, beside) = session.take_prompt(given.prompt)
+        if skill_task(session.skills, words) is .Some((task, skill)) {
+            words = task
+            beside = "$beside\n\n$skill".trim()
+        }
+        let ending = run_task(mut session, words, beside, mut desk)
+        match ending {
+            .Ok(.Some(end)) => answer(request.id, Fields {}.word("stopReason", stop_reason(end)).done())
+            .Ok(.None) => answer(request.id, Fields {}.word("stopReason", "end_turn").done())
+            .Err(problem) => refuse(request.id, jsonrpc.RpcError.internal_error(words_of(problem)))
+        }
+    }
+}
+
+/// The model that was chosen before, if the server still has it, or else its first one.
+priv fn first_model(offers: Vec<Offer>, known: str) -> Option<Offer> {
+    for offer in offers {
+        if offer.name == known { return .Some(offer.clone()) }
+    }
+    // One that the server does not list may still be known to it.
+    if !known.is_empty() || offers.is_empty() { .None } else { .Some(offers[0].clone()) }
+}
+
+priv fn stop_reason(ending: Ending) -> str {
+    match ending {
+        .Answered(_) => "end_turn"
+        .Stopped => "cancelled"
+        .OutOfTurns => "max_turn_requests"
+        .OutOfTokens => "max_tokens"
+    }
+}
+
+/// Skills are what a person can call by name in an editor.
+priv fn commands_for(skills: Vec<Skill>) -> str {
+    let all: Vec<str> = []
+    for skill in skills {
+        let input = Fields {}.word("hint", "what for").done()
+        let command = Fields {}.word("name", skill.name).word("description", skill.about)
+        all.push(command.with("input", input).done())
+    }
+    let update = Fields {}.word("sessionUpdate", "available_commands_update")
+    update.with("availableCommands", list_of(all)).done()
+}
+
+/// The words of a prompt, and what comes along with them. Files of the project are named in the words, and
+/// read like all others.
+pub fn Session.take_prompt(mut s: Session, blocks: Vec<AcpBlock>) -> (str, str) {
+    let words = ""
+    let beside = ""
+    for block in blocks {
+        match block.kind {
+            "text" => words.push(block.text)
+            "resource_link" => words.push(link_words(block.uri, s.home_folder()))
+            "resource" => if block.resource is .Some(resource) {
+                // The editor may know more than the file, such as what is not saved yet.
+                let named = link_words(resource.uri, s.home_folder()).trim()
+                let shown = named.replace("@", "").replace("\"", "")
+                words.push("$shown ")
+                if resource.text is .Some(text) {
+                    beside.push("\n\nThis is in $shown, as it stands in the editor:\n\n$text")
+                }
+            }
+            "image" => {
+                let taken = try s.show_data(block.data)
+                if taken is .Err(ToolError { why }) { beside.push("\n\nAn image cannot be shown: $why.") }
+            }
+            _ => {}
+        }
+    }
+    (words.trim(), beside.trim())
+}
+
+/// A file of the project as it is named with an `@`, and anything else by its address.
+priv fn link_words(uri: str, folder: str) -> str {
+    let start = "file://"
+    if !uri.starts_with(start) { return "$uri " }
+    let path = ""
+    let end = (try uri.find("#")).ok() ?? uri.len()
+    std.enc.push_percent_decode_lossy(mut path, uri[start.len()..end])
+    // On Windows the drive stands after one more slash.
+    if path.len() > 2 && path.byte(0) == '/' && path.byte(2) == ':' { path = path[1..].clone() }
+    let whole = slashed(path)
+    if whole != folder && is_below(folder, whole) { mention_of(whole[folder.len() + 1..]) } else { "$whole " }
+}
+
+/// What was said before, for an editor that shows a conversation again.
+pub fn Session.replay(s: Session, number: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 1..s.messages.len() {
+        let message = s.messages[i].clone()
+        match message.role {
+            // Only what the person wrote. The rest of such a message is for the model.
+            .User => for turn in s.past {
+                if turn.at == .Some(i) && !turn.said.is_empty() {
+                    out.push(replayed("user_message_chunk", "before-$number-$i", turn.said))
+                }
+            }
+            .Assistant => {
+                let words = message.words()
+                if !words.is_empty() { out.push(replayed("agent_message_chunk", "before-$number-$i", words)) }
+                for call in message.calls() { out.push(replayed_call(call)) }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+priv fn replayed(kind: str, id: str, text: str) -> str {
+    Fields {}.word("sessionUpdate", kind).word("messageId", id).with("content", text_block(text)).done()
+}
+
+priv fn replayed_call(call: ToolCall) -> str {
+    let name = call.function.name.clone()
+    let kind = if tool_named(name) is .Some(tool) { kind_of(tool) } else { "other" }
+    let title = "$name ${start_of(one_row(call.function.arguments), LONGEST_REPLAYED)}"
+    let update = Fields {}.word("sessionUpdate", "tool_call").word("toolCallId", "before-${call.id}")
+    update.word("title", title).word("name", name).word("kind", kind).word("status", "completed").done()
+}
+
+priv const LONGEST_REPLAYED: u64 = 80

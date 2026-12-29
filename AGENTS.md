@@ -46,6 +46,8 @@ blood build ichor.main -o ichor           # ./ichor is ignored by Git
 - Text from a model, file, command or server passes `visible` before it is on the screen.
 - The key reaches curl by stdin, never as an argument, and is in no `ModelError`. Commands get
   `clean_environment()`.
+- In an editor (`ichor acp`) only messages of the protocol go to the output, all by `Post.write` or `Client.write`.
+  What is no clear yes there is a no (`verdict_in`).
 - A page is fetched only from a server that got a yes. One that leads elsewhere is not followed.
 - HTTPS goes by way of `/usr/bin/curl` on purpose, as nobody has audited the TLS of Blood yet.
 - Files are written with `std.sys.write_text`, which leaves the old one or the new one. What several Ichors write

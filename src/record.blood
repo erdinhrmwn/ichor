@@ -71,6 +71,28 @@ priv fn records_of(folder: str) -> Vec<Kept> needs { std.sys.Fs, std.sys.Env } {
     out
 }
 
+/// The latest conversations of all folders.
+priv fn latest_records() -> Vec<Kept> needs { std.sys.Fs, std.sys.Env } {
+    let place = "${home()}/.config/ichor/sessions"
+    let files: Vec<(str, str)> = []
+    for folder in std.sys.Fs.list(place) ?? [] {
+        for file in std.sys.Fs.list("$place/${folder.name}") ?? [] {
+            if file.name.ends_with(".json") { files.push((file.name.clone(), "$place/${folder.name}")) }
+        }
+    }
+    // Their names are the times when they began.
+    files.sort_by { a, b => b.0.cmp(a.0) }
+    let out: Vec<Kept> = []
+    for i in 0..std.num.min(files.len(), OFFERED) {
+        let (name, folder) = files[i].clone()
+        let text = std.sys.Fs.read_text("$folder/$name") ?? ""
+        if (try std.json.decode<Record>(text)).ok() is .Some(record) {
+            out.push(Kept { began: name[0..name.len() - ".json".len()].clone(), record })
+        }
+    }
+    out
+}
+
 priv fn records_folder(folder: str) -> str needs { std.sys.Env } {
     "${home()}/.config/ichor/sessions/${file_name_for(folder)}"
 }

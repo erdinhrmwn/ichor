@@ -1,0 +1,312 @@
+/// The person at an editor: what goes on is told as updates, and questions go to the editor.
+namespace ichor
+
+/// What was told so far.
+pub struct Telling {
+    /// The number of tool calls and of messages.
+    calls: u64 = 0
+    messages: u64 = 0
+    /// The call that goes on.
+    open: str = ""
+    /// What was written about it.
+    shown: Vec<str> = []
+}
+
+pub layer Person.InEditor(number: u64, move id: str, move folder: str): Person
+    needs { Client }
+{
+    let telling: std.sync.Mutex<Telling> = std.sync.Mutex.new(Telling {})
+
+    fn allow(question: Question) -> Verdict {
+        let call = std.sync.Mutex.with(telling) { mut t =>
+            finish_call(id, mut t, "completed")
+            begin_call(id, mut t, call_for(question, folder), "pending")
+            t.open.clone()
+        }
+        let answers = answers_to(question)
+        let subject = Fields {}.word("toolCallId", call).done()
+        let params = Fields {}.word("sessionId", id).with("toolCall", subject)
+        let raw = ask_client(number, params.with("options", options_for(answers)).done())
+        let verdict = verdict_in(raw, answers)
+        if verdict == .No || verdict == .NoInProject || verdict == .Stop { return verdict }
+        std.sync.Mutex.with(telling) { mut t => update_call(id, t.open, "in_progress", []) }
+        if question is .Change(_) && verdict == .YesFromNowOn {
+            let wishes = Client.wishes()
+            wishes.mode = .Edit
+            Client.wish(wishes)
+            let what = Fields {}.word("sessionUpdate", "current_mode_update")
+            tell_client(id, what.word("currentModeId", wishes.mode.id()).done())
+        }
+        verdict
+    }
+    fn tell(event: Event) {
+        std.sync.Mutex.with(telling) { mut t => tell_editor(id, folder, number, mut t, event) }
+    }
+    fn wishes() -> Option<Wishes> { .Some(Client.wishes()) }
+}
+
+/// Such as `Yes`, with a number that comes back.
+priv fn options_for(answers: Answers) -> str {
+    let out: Vec<str> = []
+    for i in 0..answers.names.len() {
+        let kind = match answers.verdicts[i] {
+            .Yes => "allow_once"
+            .YesFromNowOn | .YesInProject => "allow_always"
+            .No | .Stop => "reject_once"
+            .NoInProject => "reject_always"
+        }
+        out.push(Fields {}.word("optionId", "$i").word("name", answers.names[i]).word("kind", kind).done())
+    }
+    list_of(out)
+}
+
+@derive(std.Json)
+priv struct AcpOutcome { outcome: AcpChoice }
+
+@derive(std.Json)
+priv struct AcpChoice { outcome: str, @std.Json(rename: "optionId") option: str = "" }
+
+/// What the person decided. All that is not clearly a yes is none.
+priv fn verdict_in(raw: Option<str>, answers: Answers) -> Verdict {
+    let .Some(text) = raw else { return .Stop }
+    let known = (try std.json.decode<AcpOutcome>(text)).ok()
+    let .Some(told) = known else { return .No }
+    if told.outcome.outcome == "cancelled" { return .Stop }
+    if told.outcome.outcome != "selected" { return .No }
+    for i in 0..answers.verdicts.len() {
+        if told.outcome.option == "$i" { return answers.verdicts[i] }
+    }
+    .No
+}
+
+/// What an editor shows of something that is done.
+pub struct Call { title: str, name: str, kind: str, content: Vec<str> = [], path: str = "" }
+
+priv fn words_block(text: str) -> str {
+    Fields {}.word("type", "content").with("content", text_block(text)).done()
+}
+
+/// Something that was written, in a frame that keeps its lines.
+priv fn output_block(text: str) -> str {
+    let fence = "```"
+    while text.contains(fence) { fence.push("`") }
+    words_block("$fence\n${visible(text)}\n$fence")
+}
+
+priv fn call_for(question: Question, folder: str) -> Call {
+    match question {
+        .Change(change) => call_for_change(change, folder)
+        .Start { command, fence, stays } => {
+            let around = if fence == .Open { "It can do what you can." } else { fence_words(fence) }
+            let end = if stays { " It goes on in the background." } else { "" }
+            let content: Vec<str> = [output_block(command), words_block("$around$end")]
+            Call { title: one_row(command), name: "run", kind: "execute", content }
+        }
+        .Checks { commands, fence } => {
+            let content: Vec<str> = [
+                output_block(std.text.join(commands, "\n"))
+                words_block("These run after every change. ${fence_words(fence)}")
+            ]
+            Call { title: "Run checks after changes", name: "run", kind: "execute", content }
+        }
+        .StartServer { name, line } => Call {
+            title: "Use ${one_row(name)}, a server for tools that this project names"
+            name: "start_server"
+            kind: "other"
+            content: [output_block(line)]
+        }
+        .UseServer { server, tool, arguments } => Call {
+            title: one_row("$tool of $server")
+            name: one_row(tool)
+            kind: "other"
+            content: [output_block(std.json.format_pretty(arguments) ?? arguments)]
+        }
+        .Visit { url, host } => Call {
+            title: one_row("Read a page of $host")
+            name: "read_page"
+            kind: "fetch"
+            content: [output_block("$host gets to see this address:\n$url")]
+        }
+        .GoOn { used, more } => Call {
+            title: "Go on, although this used ${short_number(used)} tokens"
+            name: "go_on"
+            kind: "other"
+            content: [words_block("Going on allows ${short_number(more)} more.")]
+        }
+    }
+}
+
+priv fn fence_words(fence: Fence) -> str {
+    match fence {
+        .Open => "They can do what you can."
+        .Sandbox => "In the sandbox, without the internet."
+        .Online => "In the sandbox, with the internet."
+    }
+}
+
+priv fn one_row(text: str) -> str { visible(text.replace("\n", " ")) }
+
+/// A change with the text before and after it, which editors show as a difference.
+priv fn call_for_change(change: Change, folder: str) -> Call {
+    let is_inside = is_below(folder, change.path)
+    let path = if is_inside { change.path[folder.len() + 1..].clone() } else { change.path.clone() }
+    let shown = Fields {}.word("type", "diff").word("path", change.path)
+    if change.before is .Some(before) { shown = shown.word("oldText", before) }
+    let verb = if change.before.is_some() { "Change" } else { "Make" }
+    Call {
+        title: one_row("$verb $path")
+        name: "edit_file"
+        kind: "edit"
+        content: [shown.word("newText", change.after).done()]
+        path: change.path.clone()
+    }
+}
+
+priv fn begin_call(id: str, mut t: Telling, call: Call, status: str) needs { Client } {
+    t.calls += 1
+    t.open = "call-${t.calls}"
+    t.shown = call.content.clone()
+    let what = Fields {}.word("sessionUpdate", "tool_call").word("toolCallId", t.open)
+    let named = what.word("title", call.title).word("name", call.name)
+    let out = named.word("kind", call.kind).word("status", status)
+    if !call.content.is_empty() { out = out.with("content", list_of(call.content)) }
+    if !call.path.is_empty() {
+        out = out.with("locations", list_of([Fields {}.word("path", call.path).done()]))
+    }
+    tell_client(id, out.done())
+}
+
+/// Tells how a call stands. More content comes in the place of all that was there.
+priv fn update_call(id: str, call: str, status: str, content: Vec<str>) needs { Client } {
+    let what = Fields {}.word("sessionUpdate", "tool_call_update")
+    let out = what.word("toolCallId", call).word("status", status)
+    if !content.is_empty() { out = out.with("content", list_of(content)) }
+    tell_client(id, out.done())
+}
+
+priv fn finish_call(id: str, mut t: Telling, status: str) needs { Client } {
+    if t.open.is_empty() { return }
+    update_call(id, t.open, status, [])
+    t.open = ""
+}
+
+/// The last word about a call, with what came of it.
+priv fn end_call(id: str, mut t: Telling, status: str, more: Vec<str>) needs { Client } {
+    for one in more { t.shown.push(one.clone()) }
+    update_call(id, t.open, status, t.shown)
+    t.open = ""
+}
+
+/// Something that the person should know, but that is no word of the model.
+priv fn notice(id: str, title: str, about: str) needs { Client } {
+    let what = Fields {}.word("sessionUpdate", "agent_thought_chunk")
+    tell_client(id, what.with("content", text_block("$title: $about\n\n")).done())
+}
+
+priv fn kind_of(tool: Tool) -> str {
+    match tool {
+        .ReadFile | .ReadSkill | .CheckCommand => "read"
+        .ListFiles | .Search => "search"
+        .EditFile | .WriteFile => "edit"
+        .Run => "execute"
+        .ReadPage => "fetch"
+        .AskAgent | .AskPerson | .ShowSteps => "think"
+    }
+}
+
+priv fn call_for_tool(tool: Tool, about: str, folder: str) -> Call {
+    let verb = match tool {
+        .ReadFile => "Read "
+        .ListFiles => "List "
+        .Search => "Search "
+        .ReadSkill => "Read the skill "
+        .ReadPage => "Read "
+        .CheckCommand => "Command: "
+        _ => ""
+    }
+    let path = if tool == .ReadFile && !is_full(about) { "$folder/$about" } else { "" }
+    Call { title: "$verb${one_row(about)}", name: tool.name(), kind: kind_of(tool), path }
+}
+
+priv fn tell_editor(id: str, folder: str, number: u64, mut t: Telling, event: Event)
+    needs { Client }
+{
+    match event {
+        .Begins => {
+            finish_call(id, mut t, "completed")
+            t.messages += 1
+        }
+        .Says(words) => {
+            let what = Fields {}.word("sessionUpdate", "agent_message_chunk")
+            let named = what.word("messageId", "message-$number-${t.messages}")
+            tell_client(id, named.with("content", text_block(words)).done())
+        }
+        .Thinks(words) => {
+            finish_call(id, mut t, "completed")
+            let what = Fields {}.word("sessionUpdate", "agent_thought_chunk")
+            tell_client(id, what.with("content", text_block(words)).done())
+        }
+        .Steps(steps) => tell_client(id, plan_of(steps))
+        .Uses { tool, about } => {
+            finish_call(id, mut t, "completed")
+            begin_call(id, mut t, call_for_tool(tool, about, folder), "in_progress")
+        }
+        .Changed { change, .. } => {
+            finish_call(id, mut t, "completed")
+            begin_call(id, mut t, call_for_change(change, folder), "completed")
+            t.open = ""
+        }
+        .Ran { output, end, .. } => {
+            let is_new = t.open.is_empty()
+            if is_new { begin_call(id, mut t, call_for_tool(.Run, "command", folder), "in_progress") }
+            end_call(id, mut t, "completed", blocks_of(output, end))
+        }
+        .Checked { command, is_passed, output, end, .. } => {
+            finish_call(id, mut t, "completed")
+            begin_call(id, mut t, call_for_tool(.Run, command, folder), "in_progress")
+            let status = if is_passed { "completed" } else { "failed" }
+            end_call(id, mut t, status, blocks_of(output, end))
+        }
+        .HelpersBegin(titles) => {
+            finish_call(id, mut t, "completed")
+            let content = [ words_block(title) for title in titles ]
+            let title = "${titles.len()} agents look around"
+            if titles.len() == 1 { title = "An agent looks around" }
+            let call = Call { title, name: "ask_agent", kind: "think", content }
+            begin_call(id, mut t, call, "in_progress")
+        }
+        .Failed { tool, why } => {
+            let is_new = t.open.is_empty()
+            if is_new { begin_call(id, mut t, call_for_tool(tool, tool.name(), folder), "in_progress") }
+            end_call(id, mut t, "failed", [words_block(visible(why))])
+        }
+        .TaskEnds { is_stopped } => {
+            finish_call(id, mut t, if is_stopped { "failed" } else { "completed" })
+        }
+        .Served { name, about } => notice(id, "Server $name", about)
+        .AsksAgain { why, seconds } => notice(id, "Connection lost", "$why. Asking again in $seconds s")
+        .Switches { model, why } => notice(id, "$model goes on", why)
+        .LeavesOut { .. } => {}
+        .SumsUp => notice(id, "Summing up", "the conversation got long")
+        .TakesNoEffort => notice(id, "Thinking", "the server does not take a wish for that")
+        .Reported { .. } | .Looks(_) | .Spent { .. } => {}
+        .TaskBegins | .Waits(_) | .Passes | .Goes | .Ends | .AllChecked => {}
+    }
+}
+
+/// What was written, if anything, and how it ended.
+priv fn blocks_of(output: str, end: str) -> Vec<str> {
+    if output.is_empty() { [words_block(end)] } else { [output_block(output), words_block(end)] }
+}
+
+priv fn plan_of(steps: Vec<Step>) -> str {
+    let entries: Vec<str> = []
+    for step in steps {
+        let status = "pending"
+        if step.state == DOING { status = "in_progress" }
+        if step.state == DONE { status = "completed" }
+        let entry = Fields {}.word("content", step.step).word("priority", "medium")
+        entries.push(entry.word("status", status).done())
+    }
+    Fields {}.word("sessionUpdate", "plan").with("entries", list_of(entries)).done()
+}

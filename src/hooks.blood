@@ -10,6 +10,8 @@ pub struct Hooks {
     after_change: Vec<str> = []
     /// When a task has been answered.
     after_task: Vec<str> = []
+    /// The file is there, but nobody knows what it wants.
+    is_broken: bool = false
 }
 
 priv const CHANGED_BY_HOOK: str = " A hook changed the file after that: read it again before the next edit."
@@ -22,13 +24,13 @@ priv fn hooks_file() -> str needs { std.sys.Env } { "${home()}/.config/ichor/hoo
 
 /// The hooks of the person. A file that cannot be read is told of, as they would rely on it.
 priv fn hooks_of() -> Hooks needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
-    let text = std.sys.Fs.read_text(hooks_file()) ?? return Hooks {}
-    std.json.decode<Hooks>(text) catch {
-        bad => {
-            let _ = complain("${hooks_file()} cannot be read, so no hook runs: ${bad.format()}")
-            Hooks {}
-        }
-    }
+    let file = hooks_file()
+    if !is_there(file) { return Hooks {} }
+    let text = (try text_of(file)).ok() ?? ""
+    let read: Option<Hooks> = (try std.json.decode<Hooks>(without_mark(text))).ok()
+    if read is .Some(hooks) { return hooks }
+    let _ = complain("$file cannot be read, so commands are refused until that is mended")
+    Hooks { is_broken: true }
 }
 
 /// Runs hooks one after the other. Returns what went wrong, or nothing.
@@ -57,6 +59,9 @@ pub fn Session.ask_hooks(s: Session, command: str)
     needs { Person, Stop, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
     fails { ToolError }
 {
+    if s.hooks.is_broken {
+        fail ToolError { why: "the hooks of the person cannot be read, so no command runs: tell them" }
+    }
     let hooks = s.hooks.before_command.clone()
     let trouble = run_hooks(s.folder, hooks, COMMAND_NAME, command, s.fence(false))
     if !trouble.is_empty() { fail ToolError { why: "a hook of the person does not allow it. $trouble" } }

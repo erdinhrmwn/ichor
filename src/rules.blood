@@ -50,11 +50,26 @@ pub fn Session.new_rules(mut s: Session, whole: str) -> str needs { std.sys.Fs }
 }
 
 /// What the person keeps away from agents in this project.
-priv fn kept_away(project: str) -> walk.Ignore needs { std.sys.Fs } {
+///
+/// Fails when the file is there and cannot be read, as nobody would know then what it wants.
+priv fn kept_away(project: str) -> walk.Ignore needs { std.sys.Fs } fails { ToolError } {
     let rules = walk.Ignore.empty()
-    let text = std.sys.Fs.read_text("$project/$AWAY_FILE") ?? ""
-    if !text.trim().is_empty() { rules.add("", text) }
+    // The same file has several names on the disks of these systems.
+    if !(std.os.target() is .Linux) { rules.set_fold(.Insensitive) }
+    let path = "$project/$AWAY_FILE"
+    if !is_there(path) { return rules }
+    let text = text_of(path) catch {
+        ToolError { why } => fail ToolError { why: "$AWAY_FILE has to be a text in UTF-8 first: $why" }
+    }
+    let plain = without_mark(text)
+    if !plain.trim().is_empty() { rules.add("", plain) }
     rules
+}
+
+/// Some editors on Windows begin a file with a mark that nobody sees.
+priv fn without_mark(text: str) -> str {
+    let mark = "\u{feff}"
+    if text.starts_with(mark) { text[mark.len()..].clone() } else { text.clone() }
 }
 
 /// Whether these rules name a file, or a folder around it.

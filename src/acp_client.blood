@@ -1,0 +1,352 @@
+/// One conversation of an editor, which is a program of its own: what the editor says to it, and what it says
+/// back. A thread listens all the time, so that a task can be cancelled while it goes on.
+namespace ichor
+
+priv const LONGEST_MESSAGE: u64 = 64_000_000
+/// How long it sleeps when nobody wakes it.
+priv const NAP: u64 = 250_000_000
+
+/// What the person chose, in the words of the protocol.
+pub struct Wishes { pub mode: Mode, pub model: Offer, pub effort: Effort }
+
+/// What the editor has said, and nobody has worked on yet.
+pub struct Board {
+    requests: Vec<jsonrpc.Request> = []
+    /// The answers to what was asked, by the number of the question. An empty one is a refusal.
+    answers: Map<u64, str> = Map.new()
+    asked: u64 = 0
+    /// How many prompts have come, how many were begun, and up to which one all are cancelled.
+    prompts: u64 = 0
+    begun: u64 = 0
+    cancelled: u64 = 0
+    is_closed: bool = false
+    wishes: Wishes
+    offers: Vec<Offer> = []
+}
+
+/// What every request to a conversation names.
+@derive(std.Json)
+priv struct AcpTarget {
+    @std.Json(rename: "sessionId")
+    session: str = ""
+    @std.Json(rename: "modeId")
+    mode: str = ""
+    @std.Json(rename: "configId")
+    option: str = ""
+    value: Option<std.json.Value> = .None
+}
+
+/// The editor, as a conversation sees it.
+pub shareable service Client {
+    /// Writes one message. No line may get into another.
+    fn write(line: str)
+    fn take_request(request: jsonrpc.Request)
+    /// The next request, or nothing when the editor has left.
+    fn next() -> Option<jsonrpc.Request>
+    fn cancel()
+    /// Whether the conversation has to stop what it does.
+    fn is_over() -> bool
+    /// Counts a question, and keeps a place for its answer.
+    fn expect() -> u64
+    fn take_answer(question: u64, raw: str)
+    /// Takes the answer, if it is there already.
+    fn answer_to(question: u64) -> Option<str>
+    fn wishes() -> Wishes
+    fn wish(wishes: Wishes)
+    /// Says which models there are.
+    fn offer(offers: Vec<Offer>)
+    /// Changes what the person chose. Nothing when there is no such thing.
+    fn choose(option: str, value: str) -> Option<(Wishes, Vec<Offer>)>
+    /// The editor has left.
+    fn close()
+    /// Waits until something new is there, or for a moment.
+    fn nap()
+}
+
+pub layer Client.Live: Client needs { std.sys.Stdio } {
+    let board: std.sync.Mutex<Board> = new_board()
+    let out: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+    let bell: std.sync.Channel<bool> = new_bell()
+    defer take_down(move bell)
+
+    fn write(line: str) {
+        std.sync.Mutex.with(out) { mut count =>
+            count += 1
+            std.sys.Stdio.write_out("$line\n") ?? ()
+        }
+    }
+    fn take_request(request: jsonrpc.Request) {
+        std.sync.Mutex.with(board) { mut b =>
+            if request.method == "session/prompt" { b.prompts += 1 }
+            b.requests.push(request.clone())
+        }
+        let _ = std.sync.Channel.try_send(bell, true)
+    }
+    fn next() -> Option<jsonrpc.Request> {
+        loop () {
+            let request = std.sync.Mutex.with(board) { mut b => b.next() }
+            let is_closed = std.sync.Mutex.with(board) { mut b => b.is_closed }
+            if request.is_some() || is_closed { return request }
+            let _ = std.sync.Channel.recv_timeout(bell, NAP)
+            continue()
+        }
+    }
+    fn cancel() {
+        std.sync.Mutex.with(board) { mut b => b.cancelled = b.prompts }
+        let _ = std.sync.Channel.try_send(bell, true)
+    }
+    fn is_over() -> bool { std.sync.Mutex.with(board) { mut b => b.is_over() } }
+    fn expect() -> u64 { std.sync.Mutex.with(board) { mut b => b.expect() } }
+    fn take_answer(question: u64, raw: str) {
+        std.sync.Mutex.with(board) { mut b =>
+            if b.answers.contains(question) { b.answers.insert(question, raw.clone()) }
+        }
+        let _ = std.sync.Channel.try_send(bell, true)
+    }
+    fn answer_to(question: u64) -> Option<str> {
+        std.sync.Mutex.with(board) { mut b => b.answer_to(question) }
+    }
+    fn wishes() -> Wishes { std.sync.Mutex.with(board) { mut b => b.wishes.clone() } }
+    fn wish(wishes: Wishes) { std.sync.Mutex.with(board) { mut b => b.wishes = wishes.clone() } }
+    fn offer(offers: Vec<Offer>) { std.sync.Mutex.with(board) { mut b => b.offers = offers.clone() } }
+    fn choose(option: str, value: str) -> Option<(Wishes, Vec<Offer>)> {
+        std.sync.Mutex.with(board) { mut b => b.choose(option, value) }
+    }
+    fn close() {
+        std.sync.Mutex.with(board) { mut b => b.is_closed = true }
+        let _ = std.sync.Channel.try_send(bell, true)
+    }
+    fn nap() { let _ = std.sync.Channel.recv_timeout(bell, NAP) }
+}
+
+/// Holds one ring at most, and whoever waits takes it.
+priv fn new_bell() -> std.sync.Channel<bool> { std.sync.Channel.new<bool>(1) }
+
+priv fn take_down(move bell: std.sync.Channel<bool>) { std.sync.Channel.release(move bell) }
+
+priv fn new_board() -> std.sync.Mutex<Board> {
+    let wishes = Wishes { mode: .Ask, model: Offer { name: "" }, effort: .Usual }
+    std.sync.Mutex.new(Board { wishes })
+}
+
+/// What stands in the place of an answer until it comes.
+priv const NO_ANSWER_YET: str = "?"
+
+pub fn Board.next(mut b: Board) -> Option<jsonrpc.Request> {
+    if b.requests.is_empty() || b.is_closed { return .None }
+    let first = b.requests[0].clone()
+    b.requests = b.requests.slice(1, b.requests.len())
+    if first.method == "session/prompt" { b.begun += 1 }
+    .Some(first)
+}
+
+/// A prompt can be cancelled before it has begun, and a new one says nothing about the one before it.
+pub fn Board.is_over(b: Board) -> bool { b.is_closed || b.cancelled > 0 && b.begun <= b.cancelled }
+
+pub fn Board.expect(mut b: Board) -> u64 {
+    b.asked += 1
+    let question = b.asked
+    b.answers.insert(question, NO_ANSWER_YET.clone())
+    question
+}
+
+pub fn Board.answer_to(mut b: Board, question: u64) -> Option<str> {
+    let known = b.answers.get_cloned(question) ?? ""
+    if known == NO_ANSWER_YET { return .None }
+    let _ = b.answers.remove(question)
+    .Some(known)
+}
+
+pub fn Board.choose(mut b: Board, option: str, value: str) -> Option<(Wishes, Vec<Offer>)> {
+    let .Some(wishes) = wishes_with(b.wishes, b.offers, option, value) else { return .None }
+    b.wishes = wishes.clone()
+    .Some((wishes, b.offers.clone()))
+}
+
+/// Listens to the editor until it leaves.
+priv fn listen_to_client() needs { Client, std.sys.Stdio } {
+    let rest = std.bytes.Bytes.new()
+    let is_open = true
+    while is_open {
+        while take_line(mut rest) is .Some(line) { hear_client(line) }
+        let count = std.sys.Stdio.read_in(mut rest) catch { std.sys.IoError { .. } => 0 }
+        is_open = count > 0 && rest.len() < LONGEST_MESSAGE
+    }
+    Client.close()
+}
+
+priv fn hear_client(line: str) needs { Client } {
+    let .Some(message) = message_in(line) else { return }
+    match message {
+        .Response { response } => {
+            let raw = match response.outcome {
+                .Result { raw } => raw.clone()
+                .Error { .. } => ""
+            }
+            if response.id is .Str { value } { Client.take_answer(question_in(value).1, raw) }
+        }
+        .Notification { notification } => if notification.method == "session/cancel" { Client.cancel() }
+        .Request { request } => {
+            let target = request.decode_params<AcpTarget>() ?? AcpTarget {}
+            match request.method {
+                "session/set_mode" => set_option(request.id, target.session, "mode", target.mode, false)
+                "session/set_config_option" => {
+                    let value = if target.value is .Some(one) { one.as_str() ?? "" } else { "" }
+                    set_option(request.id, target.session, target.option, value, true)
+                }
+                _ => Client.take_request(request)
+            }
+        }
+    }
+}
+
+priv fn message_in(line: str) -> Option<jsonrpc.Message> {
+    let limits = jsonrpc.Options.default().with_max_payload_bytes(LONGEST_MESSAGE)
+    (try jsonrpc.parse_message_bytes_with(line, limits)).ok()
+}
+
+/// Questions have a name such as `2-7`: the seventh one of the second conversation.
+priv fn question_in(name: str) -> (u64, u64) {
+    let parts = "$name-".split("-")
+    (std.num.parse_u64(parts[0]) ?? 0, std.num.parse_u64(parts[1]) ?? 0)
+}
+
+/// Asks the person, and waits. Nothing when the task was cancelled meanwhile.
+priv fn ask_client(number: u64, params: str) -> Option<str> needs { Client } {
+    let question = Client.expect()
+    let text = Fields {}.word("jsonrpc", "2.0").word("id", "$number-$question")
+    Client.write(text.word("method", "session/request_permission").with("params", params).done())
+    loop () {
+        let answer = Client.answer_to(question)
+        if answer.is_some() { return answer }
+        if Client.is_over() { return .None }
+        Client.nap()
+        continue()
+    }
+}
+
+priv fn answer(id: jsonrpc.Id, raw: str) needs { Client } { Client.write(answer_line(id, raw)) }
+
+priv fn refuse(id: jsonrpc.Id, why: jsonrpc.RpcError) needs { Client } { Client.write(refusal_line(id, why)) }
+
+priv fn answer_line(id: jsonrpc.Id, raw: str) -> str {
+    let out = std.bytes.Bytes.new()
+    jsonrpc.encode_result_raw_into(id, raw, mut out) ?? jsonrpc.encode_result_null_into(id, mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn refusal_line(id: jsonrpc.Id, why: jsonrpc.RpcError) -> str {
+    let out = std.bytes.Bytes.new()
+    jsonrpc.encode_error_into(id, why, mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Tells the editor something about the conversation.
+priv fn tell_client(session: str, what: str) needs { Client } {
+    let params = Fields {}.word("sessionId", session).with("update", what).done()
+    let text = Fields {}.word("jsonrpc", "2.0").word("method", "session/update")
+    Client.write(text.with("params", params).done())
+}
+
+/// Changes what the person chose. It counts from the next step on, also in the middle of a task.
+priv fn set_option(id: jsonrpc.Id, session: str, option: str, value: str, wants_all: bool) needs { Client } {
+    let .Some((wishes, offers)) = Client.choose(option, value) else {
+        refuse(id, jsonrpc.RpcError.invalid_params("there is no such option or value"))
+        return
+    }
+    if wants_all {
+        answer(id, Fields {}.with("configOptions", options_of(wishes, offers)).done())
+        return
+    }
+    answer(id, "{}")
+    let what = Fields {}.word("sessionUpdate", "config_option_update")
+    tell_client(session, what.with("configOptions", options_of(wishes, offers)).done())
+}
+
+/// An object of JSON that is put together field by field.
+pub struct Fields { text: str = "" }
+
+/// A field whose value is JSON already.
+pub fn Fields.with(f: Fields, name: str, raw: str) -> Fields {
+    let start = if f.text.is_empty() { "" } else { "${f.text}," }
+    Fields { text: "$start\"$name\":$raw" }
+}
+
+pub fn Fields.word(f: Fields, name: str, text: str) -> Fields { f.with(name, std.json.encode(text)) }
+
+pub fn Fields.done(f: Fields) -> str { "{${f.text}}" }
+
+priv fn list_of(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+priv fn text_block(text: str) -> str { Fields {}.word("type", "text").word("text", text).done() }
+
+priv const MODES: [Mode; 3] = [.Ask, .Edit, .Plan]
+priv const EFFORTS: [Effort; 4] = [.Usual, .Low, .Medium, .High]
+
+pub fn Mode.id(m: Mode) -> str {
+    match m {
+        .Ask => "ask"
+        .Edit => "edit"
+        .Plan => "plan"
+    }
+}
+
+/// The wishes with one of them changed, or nothing when there is no such thing.
+priv fn wishes_with(now: Wishes, offers: Vec<Offer>, option: str, value: str) -> Option<Wishes> {
+    let out = now.clone()
+    match option {
+        "mode" => for mode in MODES {
+            if mode.id() == value {
+                out.mode = mode
+                return .Some(out)
+            }
+        }
+        "model" => for offer in offers {
+            if offer.name == value {
+                out.model = offer.clone()
+                return .Some(out)
+            }
+        }
+        "effort" => for effort in EFFORTS {
+            if (effort.wish() ?? "usual") == value {
+                out.effort = effort
+                return .Some(out)
+            }
+        }
+        _ => {}
+    }
+    .None
+}
+
+/// All that the person can choose in an editor, with what is chosen now.
+priv fn options_of(wishes: Wishes, offers: Vec<Offer>) -> str {
+    let modes: Vec<str> = []
+    for mode in MODES { modes.push(option_value(mode.id(), mode.words())) }
+    let models = [ option_value(offer.name, offer.name) for offer in offers ]
+    let efforts: Vec<str> = []
+    for effort in EFFORTS { efforts.push(option_value(effort.wish() ?? "usual", effort.words())) }
+    let mode = Fields {}.word("id", "mode").word("name", "Mode")
+    let model = Fields {}.word("id", "model").word("name", "Model")
+    let thinking = Fields {}.word("id", "effort").word("name", "Thinking")
+    list_of([
+        select(mode.word("category", "mode"), wishes.mode.id(), modes)
+        select(model.word("category", "model"), wishes.model.name, models)
+        select(thinking.word("category", "thought_level"), wishes.effort.wish() ?? "usual", efforts)
+    ])
+}
+
+priv fn option_value(value: str, name: str) -> str {
+    Fields {}.word("value", value).word("name", name).done()
+}
+
+/// A list to choose from, with what is chosen now.
+priv fn select(about: Fields, now: str, values: Vec<str>) -> str {
+    about.word("type", "select").word("currentValue", now).with("options", list_of(values)).done()
+}
+
+/// The same for editors that know only modes.
+priv fn modes_of(wishes: Wishes) -> str {
+    let all: Vec<str> = []
+    for mode in MODES { all.push(Fields {}.word("id", mode.id()).word("name", mode.words()).done()) }
+    Fields {}.word("currentModeId", wishes.mode.id()).with("availableModes", list_of(all)).done()
+}

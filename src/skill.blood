@@ -4,6 +4,9 @@ namespace ichor
 
 /// Of what a skill says about itself, so much is told to the model from the beginning.
 priv const SHORT_ABOUT: u64 = 200
+/// Bytes that all of these words together may have, and how many each skill gets in any case.
+priv const LONGEST_LIST: u64 = 4000
+priv const LEAST_ABOUT: u64 = 80
 priv const MOST_SKILLS: u64 = 100
 priv const MOST_SKILL_FILES: u64 = 100
 
@@ -85,9 +88,11 @@ priv fn is_plain_name(name: str) -> bool {
 /// What the model is told about the skills that there are.
 priv fn skill_list(skills: Vec<Skill>) -> str {
     let out = ""
-    for skill in skills {
-        if !skill.is_for_person { out.push("- ${skill.name}: ${start_of(skill.about, SHORT_ABOUT)}\n") }
-    }
+    let known = [ skill.clone() for skill in skills if !skill.is_for_person ]
+    if known.is_empty() { return out }
+    // The list goes along with every step, so many skills have to share the room.
+    let room = std.num.clamp(LONGEST_LIST / known.len(), LEAST_ABOUT, SHORT_ABOUT)
+    for skill in known { out.push("- ${skill.name}: ${start_of(skill.about, room)}\n") }
     out
 }
 

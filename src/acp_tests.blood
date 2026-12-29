@@ -1,0 +1,81 @@
+namespace ichor
+
+test "only a clear yes of the editor is one" {
+    let answers = answers_to(.Start { command: "ls", fence: .Open, stays: false })
+    assert verdict_in(.Some(chosen_as("0")), answers) == .Yes
+    assert verdict_in(.Some(chosen_as("1")), answers) == .YesFromNowOn
+    assert verdict_in(.Some(chosen_as("2")), answers) == .YesInProject
+    for option in ["3", "4", "", "yes", "00"] { assert verdict_in(.Some(chosen_as(option)), answers) == .No }
+    for raw in ["", "{}", "null", "{\"outcome\":{\"outcome\":\"later\",\"optionId\":\"0\"}}"] {
+        assert verdict_in(.Some(raw.clone()), answers) == .No
+    }
+    assert verdict_in(.Some("{\"outcome\":{\"outcome\":\"cancelled\"}}"), answers) == .Stop
+    assert verdict_in(.None, answers) == .Stop
+}
+
+priv fn chosen_as(option: str) -> str { "{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"$option\"}}" }
+
+test "in the sandbox the internet cannot be allowed for good" {
+    let answers = answers_to(.Start { command: "ls", fence: .Online, stays: false })
+    assert !answers.verdicts.contains(.YesInProject)
+    assert options_for(answers).contains("\"name\":\"no\",\"kind\":\"reject_once\"")
+}
+
+test "files of the project are named, and all others keep their address" {
+    assert link_words("file:///p/src/a%20b.txt", "/p") == "@\"src/a b.txt\" "
+    assert link_words("file:///p/a.txt#L3", "/p") == "@a.txt "
+    assert link_words("file:///etc/passwd", "/p") == "/etc/passwd "
+    assert link_words("file:///p/../etc/passwd", "/p") != "@etc/passwd "
+    assert link_words("https://a.example/x", "/p") == "https://a.example/x "
+    assert link_words("file:///C:/p/a.txt", "C:/p") == "@a.txt "
+}
+
+test "wishes change only to what there is" {
+    let now = Wishes { mode: .Ask, model: Offer { name: "a" }, effort: .Usual }
+    let offers = [Offer { name: "a" }, Offer { name: "b", room: 9 }].to_vec()
+    let .Some(other) = wishes_with(now, offers, "model", "b") else { assert false }
+    assert other.model.room == 9 && other.mode == .Ask
+    assert wishes_with(now, offers, "mode", "plan") is .Some(plan) && plan.mode == .Plan
+    assert wishes_with(now, offers, "effort", "high") is .Some(hard) && hard.effort == .High
+    for (option, value) in [("model", "c"), ("mode", ""), ("effort", "Usual"), ("other", "a")] {
+        assert wishes_with(now, offers, option, value).is_none()
+    }
+    assert std.json.Value.parse(options_of(now, offers))?.len() == 3
+}
+
+test "questions find their way back" {
+    assert question_in("2-7") == (2, 7) && question_in("x") == (0, 0) && question_in("") == (0, 0)
+}
+
+test "a conversation is told again without what was only for the model" {
+    let s = session()
+    s.messages.push(Message.new(.User, "Fix it\n\nThis is in a.txt: SECRET-CONTEXT"))
+    s.messages.push(calls("read_file", "{\"path\":\"a.txt\"}"))
+    s.messages.push(Message.new(.Tool, "words of the file"))
+    s.messages.push(says("Done."))
+    s.past = [Turn { said: "Fix it", at: .Some(1) }]
+    let all = s.replay(0)
+    assert all.len() == 3 && all[0].contains("Fix it") && all[1].contains("\"status\":\"completed\"")
+    assert all[2].contains("Done.") && !std.text.join(all, "").contains("SECRET-CONTEXT")
+}
+
+test "messages stay in one line, whatever is in them" {
+    provide { std.sys.Stdio.Capture } {
+        provide { Client.Live } {
+            tell_client("1", replayed("agent_message_chunk", "a", "two\nlines \"and\" \u{2028} more"))
+            hear_client("{broken")
+            let prompt = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/prompt\",\"params\":{}}"
+            let cancel = "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{}}"
+            // Cancelled before it has begun, while the next one is not.
+            for line in [prompt.clone(), cancel.clone(), prompt] { hear_client(line) }
+            assert Client.next().is_some() && Client.is_over()
+            assert Client.next().is_some() && !Client.is_over()
+            hear_client(cancel)
+            assert Client.is_over()
+            Client.close()
+            assert Client.is_over() && Client.next().is_none()
+        }
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        assert lines.len() == 1 && std.json.Value.parse(lines[0])?.get_view("params").is_some()
+    }
+}

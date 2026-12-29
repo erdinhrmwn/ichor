@@ -46,7 +46,7 @@ Press Shift-Tab to switch. The current mode is shown below the input.
 | Mode | What it does |
 |---|---|
 | asks first | Asks for every change and every command. Ichor starts in this mode |
-| changes files freely | Changes files in the project without asking. Commands still need a yes |
+| changes files freely | Changes files in the project without asking, and shows each change. Commands still need a yes |
 | only plans | Reads and searches, changes nothing, and ends with a plan. You then decide whether to carry it out |
 
 ## Point at files
@@ -93,7 +93,31 @@ It reads the text of a page, and runs none of its scripts. So pages that need a 
 
 Some questions take reading a lot of files. For those the model can send out up to four agents at once. Each starts with an empty conversation, reads and searches on its own, and comes back with a report. Your own conversation stays short.
 
-These agents cannot change files, run commands or send out agents of their own. You see by its title what each one looks for. The tokens they use count towards your session.
+These agents cannot change files, run commands or send out agents of their own. You see by its title what each one looks for. While they work, the moving line shows how many tokens they have used.
+
+Those tokens count towards your session. All agents of one round together get 600,000 at most, one of them 250,000, and never more than half of what your session has left. Before an agent would pass its share, it stops looking and reports what it has found.
+
+## In your editor
+
+Editors that speak the [Agent Client Protocol](https://agentclientprotocol.com) can start Ichor themselves. Set it up once in a terminal, so that it knows your server and your key. Then add it in Zed, in `settings.json`:
+
+```json
+{
+  "agent_servers": {
+    "Ichor": {
+      "type": "custom",
+      "command": "ichor",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+The editor shows what Ichor does, asks you for each change and each command, and cancels a task. The mode, the model and how much it thinks can be chosen there, your skills are there with `/`, and several conversations can work at once. They are the same conversations as in the terminal, so `/resume` finds them.
+
+If the editor does not find `ichor`, write the whole path of it. `"args": ["acp", "--sandbox"]` turns the [sandbox](safety.md#the-sandbox) on.
+
+Ichor reads and writes the files themselves. What you have not saved in the editor it knows only when you attach it. It cannot ask you a question with choices there, and the other commands with `/` are only in the terminal.
 
 ## Work beside your project
 
@@ -177,7 +201,9 @@ Type `/` to choose one.
 
 ## Long conversations
 
-A conversation that no longer fits the model is summarized, and the task goes on. If your server says how large the context is, a bar below the input shows how full it is.
+Everything that was said goes to the model again with every step. So once a conversation is long, Ichor leaves out what tools answered a while ago, and says how much that was. The model can read it again when it needs it.
+
+A conversation that no longer fits the model is summarized, and the task goes on. Your task, and what you wrote while Ichor worked on it, stay word for word. When the model does not write a summary, Ichor goes on with the end of the conversation, cut short. If your server says how large the context is, a bar below the input shows how full it is.
 
 ## When something goes wrong
 

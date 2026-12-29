@@ -43,7 +43,7 @@ pub layer Outer.Script: Outer {
 
 /// Agents that report their task again.
 pub layer Helpers.Script: Helpers {
-    fn ask(_asking: Session, tasks: Vec<str>) -> Vec<Report> {
+    fn ask(_asking: Session, tasks: Vec<str>, _limit: u64) -> Vec<Report> {
         let used = Usage { prompt_tokens: 5, completion_tokens: 5 }
         [ Report { words: "looked at $task", used, steps: 1 } for task in tasks ]
     }
@@ -552,4 +552,101 @@ test "another model goes on when the first cannot, and only for this task" {
         s.begin("Next")
         assert s.model_name() == "busy"
     }
+}
+
+test "in a long conversation old results of tools are left out, but never the last ones" {
+    let s = session()
+    let page = "words of a file. ".repeat(2_000)
+    for number in 0..14 {
+        let ask = calls("read_file", "{\"path\":\"$number.txt\"}")
+        s.messages.push(ask.clone())
+        s.messages.push(Message.answer(ask.calls()[0], page))
+        let _ = s.known.insert("/project/$number.txt")
+    }
+    provide { Person.Willing } {
+        let before = s.in_context()
+        s.tidy()
+        assert s.in_context() < before / 3 * 2
+        let count = s.messages.len()
+        let answers = [ one.words() for one in s.messages if one.role == .Tool ]
+        assert answers[0].starts_with("words of a file") && answers[0].ends_with(LEFT_OUT)
+        assert answers[13] == page && answers[6] == page && answers[5].ends_with(LEFT_OUT)
+        // What it still sees it may change.
+        assert !s.known.contains("/project/0.txt") && s.known.contains("/project/13.txt")
+        s.tidy()
+        assert s.messages.len() == count && s.messages[count - 1].words() == page
+    }
+}
+
+test "many skills share the room for their words" {
+    let skill = Skill { name: "a", about: "x".repeat(500), folder: "/a", is_for_person: false }
+    assert skill_list([skill.clone()]).len() < 210
+    let many: Vec<Skill> = []
+    for _ in 0..40 { many.push(skill.clone()) }
+    assert skill_list(many).len() < LONGEST_LIST + 40 * 10
+    assert skill_list([]).is_empty()
+}
+
+test "a wish that the server refused is not sent again, until another model is chosen" {
+    let s = session()
+    let wishes = Wishes { mode: .Ask, model: Offer { name: "a-model" }, effort: .High }
+    s.follow_wishes(wishes)
+    assert s.effort == .High
+    s.takes_no_effort = true
+    s.follow_wishes(wishes)
+    assert s.effort == .Usual
+    wishes.model = Offer { name: "other" }
+    s.follow_wishes(wishes)
+    assert s.effort == .High && s.model_name() == "other"
+}
+
+/// Never sums up, as some models go on with a tool instead.
+priv layer Model.Stubborn: Model {
+    fn complete(request: Request) -> Reply fails { ModelError } {
+        let words = request.messages[request.messages.len() - 1].words()
+        if words.contains(SUM_UP) { return Reply { message: calls("list_files", "{}") } }
+        if request.messages.len() > 4 { fail .Refused { status: 400, why: "maximum context length" } }
+        let is_first = words == "Look around"
+        Reply { message: if is_first { calls("list_files", "{}") } else { says("Done.") } }
+    }
+    fn offers() -> Vec<Offer> { [] }
+}
+
+test "a task goes on also when the model does not sum up" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Jobs.Script,
+        Model.Stubborn,
+        Person.Willing,
+    } {
+        std.sys.Fs.make_dir_all("/project")?
+        let s = session()
+        assert s.work("Hello, I like tabs")? == .Answered("Done.")
+        assert s.work("Look around")? == .Answered("Done.")
+        let kept = s.messages[2].words()
+        assert kept.starts_with(ABOUT_TALK) && kept.contains("The person: Hello, I like tabs")
+        assert kept.contains("[list_files {}]")
+        assert s.messages[3].words() == "Go on with this task:\n\nLook around"
+        s.add("Leave the tests alone")
+        let _ = s.make_room()?
+        assert s.messages[3].words().ends_with("Look around\n\n(Later I wrote:) Leave the tests alone")
+        // But who asks for a summary is told that there is none.
+        assert (try s.compact()).is_err()
+    }
+}
+
+test "what stands in for a summary is short, and in the right order" {
+    let talk: Vec<Message> = [Message.new(.System, "rules")]
+    for number in 0..500 { talk.push(Message.new(.User, "$number é ${"x".repeat(900)}")) }
+    let short = talk_in_short(talk)
+    assert short.len() < LONGEST_TALK + 600 && short.contains("499 é") && !short.contains("rules")
+    assert short.find("498 é")? < short.find("499 é")?
+    let joined = with_question([Message.new(.System, "a"), Message.new(.User, "b")].to_vec(), "c")
+    assert joined.len() == 2 && joined[1].words() == "b\n\nc"
 }

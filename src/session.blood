@@ -32,6 +32,8 @@ pub struct Limits {
     pub turns: u64 = 60
     /// Tokens, read and written, in all of the session. What the server still had counts for a tenth.
     pub tokens: u64 = TOKENS_AT_ONCE
+    /// Bytes that tools may answer in one step. All of them go to the model again with every step after it.
+    pub per_step: u64 = 200_000
 }
 
 /// An agent and what it has done so far.
@@ -87,6 +89,8 @@ pub struct Session {
     priv steps: Vec<Step>
     /// How much the model is asked to think.
     pub effort: Effort
+    /// The server refused a wish for that, so none is sent any more.
+    priv takes_no_effort: bool
     /// The model that goes on when this one cannot, and the first one while that happens.
     pub spare: Option<Offer>
     /// Folders whose own rules it knows.
@@ -144,6 +148,7 @@ pub fn Session.new(folder: str, model: str, tools: [Tool]) -> Session {
         steps: []
         effort: .Usual
         spare: .None
+        takes_no_effort: false
         ruled: Set.new()
         hooks: Hooks {}
         first: .None
@@ -155,6 +160,46 @@ priv const SUM_UP: str = """
     asked for, what was decided and why, which files were changed and how, what was tried without success, and
     what is left to do. Name files, commands and errors exactly. Do not use any tool now.
     """
+
+priv const ONLY_WORDS: str = "Answer in plain words, and call no tool: this is the only thing to do now."
+
+/// A conversation with one more question of the person at its end. Two of theirs in a row become one.
+priv fn with_question(messages: Vec<Message>, question: str) -> Vec<Message> {
+    let out = messages.clone()
+    let last = out.len() - 1
+    if out[last].role == .User {
+        out[last].add_words(question)
+    } else {
+        out.push(Message.new(.User, question))
+    }
+    out
+}
+
+/// The latest of what was said and done, cut short, for when no model can sum it up.
+priv fn talk_in_short(messages: Vec<Message>) -> str {
+    let lines: Vec<str> = []
+    let bytes: u64 = 0
+    for i in 1..messages.len() {
+        let message = messages[messages.len() - i].clone()
+        let who = match message.role {
+            .User => "The person"
+            .Assistant => "You"
+            _ => "A tool"
+        }
+        let line = "$who: ${start_of(message.words().trim(), SHORT_ANSWER)}"
+        for call in message.calls() {
+            line.push(" [${call.function.name} ${start_of(call.function.arguments, SHORT_ANSWER / 2)}]")
+        }
+        bytes += line.len()
+        if bytes > LONGEST_TALK { break }
+        lines.push(line)
+    }
+    let ordered = [ lines[lines.len() - 1 - i].clone() for i in 0..lines.len() ]
+    "$ABOUT_TALK\n\n${std.text.join(ordered, "\n")}"
+}
+
+priv const LONGEST_TALK: u64 = 12_000
+priv const ABOUT_TALK: str = "I could not sum it up. This is the end of what was said and done, cut short:"
 
 /// Works by these rules from now on. They stand above all that is said.
 pub fn Session.follow(mut s: Session, title: str, rules: str) {
@@ -235,14 +280,18 @@ pub fn Session.compact(mut s: Session) needs { Model } fails { ModelError } {
 }
 
 /// Sums up in the middle of a task, and goes on with it.
-priv fn Session.make_room(mut s: Session) -> Option<Ending> needs { Model, Person } fails { ModelError } {
+pub fn Session.make_room(mut s: Session) -> Option<Ending> needs { Model, Person } fails { ModelError } {
     Person.tell(.SumsUp)
     let is_too_much = s.room == 0 || s.in_context() > s.room / 10 * 9
     let messages = if is_too_much { shortened(s.messages) } else { s.messages.clone() }
     match try s.sum_up(messages, false) {
         .Ok(_) => {}
         .Err(.Stopped) => return .Some(.Stopped)
-        .Err(problem) => fail problem.clone()
+        // The task goes on without the help of the model then, with less that is known.
+        .Err(problem) => {
+            if !is_too_long(problem) && !(problem is .Garbled(_)) { fail problem.clone() }
+            s.begin_anew(talk_in_short(s.messages))
+        }
     }
     s.hear("Go on with this task:\n\n${s.task}${steps_again(s.steps)}")
     .None
@@ -252,11 +301,17 @@ priv fn Session.sum_up(mut s: Session, messages: Vec<Message>, is_told: bool)
     needs { Model }
     fails { ModelError }
 {
-    let asked = messages.clone()
-    asked.push(Message.new(.User, SUM_UP))
-    let reply = s.ask(asked, is_told)?
-    let words = reply.message.words()
+    let words = s.ask(with_question(messages, SUM_UP), is_told)?.message.words()
+    if words.trim().is_empty() {
+        // Some go on with the task instead, and only call a tool.
+        words = s.ask(with_question(shortened(messages), "$SUM_UP\n$ONLY_WORDS"), is_told)?.message.words()
+    }
     if words.trim().is_empty() { fail .Garbled("the model did not sum up") }
+    s.begin_anew(words)
+}
+
+/// Goes on with nothing but these words about all that was said.
+pub fn Session.begin_anew(mut s: Session, words: str) {
     s.messages = [s.messages[0].clone(), Message.new(.User, SUM_UP), Message.new(.Assistant, words)]
     s.counted = 0
     s.context = 0
@@ -309,6 +364,51 @@ pub fn Session.in_context(s: Session) -> u64 {
     }
     s.context + bytes / TOKEN
 }
+
+/// Leaves out what old tools have answered, once a conversation is long. All of it is sent with every step,
+/// and can be read again. It waits until that is worth it, as servers with a cache have to begin anew then.
+pub fn Session.tidy(mut s: Session) needs { Person } {
+    if s.in_context() < LONG_CONTEXT || s.messages.len() < FRESH_MESSAGES { return }
+    let end = s.messages.len() - FRESH_MESSAGES
+    let bytes: u64 = 0
+    for message in s.messages[0..end] {
+        if message.role == .Tool && message.words().len() > SHORT_ANSWER { bytes += message.words().len() }
+    }
+    if bytes / TOKEN < WORTH_TIDYING { return }
+
+    for i in 0..end {
+        let words = s.messages[i].words()
+        if s.messages[i].role != .Tool || words.len() <= SHORT_ANSWER { continue }
+        s.messages[i].content = .Some("${start_of(words, GLIMPSE)}\n$LEFT_OUT")
+    }
+    s.forget_files(end)
+    s.context = 0
+    s.counted = 0
+    Person.tell(.LeavesOut { tokens: bytes / TOKEN })
+}
+
+/// Forgets the files that no call after this message has named. They have to be read again before a change,
+/// as the model no longer sees what was in them.
+pub fn Session.forget_files(mut s: Session, end: u64) {
+    let fresh = ""
+    for message in s.messages[end..] {
+        for call in message.calls() { fresh.push(call.function.arguments) }
+    }
+    let known: Set<str> = Set.new()
+    for whole in s.known.items_view() {
+        // With its quotes, as `a.txt` is also the end of `data.txt`.
+        let is_named = fresh.contains(std.json.encode(whole[s.folder.len() + 1..]))
+        if is_named { let _ = known.insert(whole.clone()) }
+    }
+    s.known = known
+}
+
+/// Tokens from which on a conversation counts as long, and how many of them it has to be worth.
+priv const LONG_CONTEXT: u64 = 80_000
+priv const WORTH_TIDYING: u64 = 20_000
+/// The last messages, which stay as they are.
+priv const FRESH_MESSAGES: u64 = 16
+priv const LEFT_OUT: str = "(The rest was left out later to save room. Use the tool again if you need it.)"
 
 /// How many tokens the model takes at once, or 0 when nobody knows.
 pub fn Session.room(s: Session) -> u64 { s.room }
@@ -397,8 +497,34 @@ priv fn Session.note(mut s: Session, change: Change) {
 /// Goes on with another model. It gets to know all that was said.
 pub fn Session.use_model(mut s: Session, model: Offer) {
     s.is_blind = false
+    s.takes_no_effort = false
     s.model = model.name.clone()
     s.room = model.room
+}
+
+/// Takes a tool away from it.
+pub fn Session.leave_out(mut s: Session, tool: Tool) {
+    s.tools = [ one for one in s.tools if one != tool ]
+}
+
+/// Takes over what the person chose elsewhere.
+pub fn Session.follow_wishes(mut s: Session, wishes: Wishes) {
+    s.mode = wishes.mode
+    if s.chosen().name != wishes.model.name {
+        s.first = .None
+        s.use_model(wishes.model)
+    }
+    s.effort = if s.takes_no_effort { .Usual } else { wishes.effort }
+}
+
+/// Shows the model an image that came as base64.
+pub fn Session.show_data(mut s: Session, data: str) fails { ToolError } {
+    if s.is_blind { fail ToolError { why: "this model takes no images" } }
+    let bytes = std.enc.base64_decode_vec(data, .Standard) catch {
+        std.Malformed { .. } => fail ToolError { why: "it is damaged" }
+    }
+    let (kind, ready) = for_a_server(bytes.view_of())?
+    s.shown.push(Image { name: "an image", kind, data: std.enc.base64_str(ready, .Standard) })
 }
 
 /// Lets it use as many tokens again as it could from the beginning.
@@ -482,6 +608,7 @@ pub fn Session.step(mut s: Session) -> Option<Ending>
 {
     if s.turns >= s.limits.turns { return .Some(.OutOfTurns) }
     if s.used.counted() >= s.limits.tokens { return .Some(.OutOfTokens) }
+    s.tidy()
     if s.is_crowded() { return s.make_room()? }
 
     let answered = s.ask(s.messages, true)
@@ -493,6 +620,7 @@ pub fn Session.step(mut s: Session) -> Option<Ending>
         }
         if s.effort != .Usual && is_about_effort(problem) {
             s.effort = .Usual
+            s.takes_no_effort = true
             Person.tell(.TakesNoEffort)
             return .None
         }
@@ -513,15 +641,19 @@ pub fn Session.step(mut s: Session) -> Option<Ending>
     if calls.is_empty() { return s.check(reply.message.words()) }
     // Each call needs its answer, or the server refuses what comes after.
     let reports = s.reports_for(calls)
+    let given: u64 = 0
     for call in calls {
         let is_over = s.is_stopped || Stop.is_asked()
         let answer = if reports.get_cloned(call.id) is .Some(report) {
             report
         } else if is_over {
             "error: the person stopped the task"
+        } else if given > s.limits.per_step && only_reads(call) {
+            "error: $ENOUGH_AT_ONCE"
         } else {
             s.answer_to(call)
         }
+        given += answer.len()
         s.messages.push(Message.answer(call, answer))
     }
     if !s.shown.is_empty() {
@@ -556,6 +688,24 @@ priv fn Session.ask(mut s: Session, messages: Vec<Message>, is_told: bool) -> st
     answered
 }
 
+/// How many tokens each of so many agents may use. Together they never take more than half of what is left,
+/// so that the session can still make something of their reports.
+pub fn Session.share_for_helpers(s: Session, count: u64) -> u64 {
+    let left = s.limits.tokens - std.num.min(s.used.counted(), s.limits.tokens)
+    std.num.min(std.num.min(left / 2, ALL_HELPERS) / count, EACH_HELPER)
+}
+
+/// Whether a call can as well be made one step later.
+priv fn only_reads(call: ToolCall) -> bool {
+    match tool_named(call.function.name) {
+        .Some(.ReadFile) | .Some(.ListFiles) | .Some(.Search) | .Some(.ReadPage) | .Some(.ReadSkill) => true
+        _ => false
+    }
+}
+
+priv const ENOUGH_AT_ONCE: str =
+    "the other answers of this step are long enough. Ask again in your next answer, if you still need it"
+
 /// Sends out the agents that these calls ask for, all at once, and gives the answers by the call.
 priv fn Session.reports_for(mut s: Session, calls: Vec<ToolCall>) -> Map<str, str> needs { Person, Helpers } {
     let out: Map<str, str> = Map.new()
@@ -580,15 +730,20 @@ priv fn Session.reports_for(mut s: Session, calls: Vec<ToolCall>) -> Map<str, st
         tasks.push(given.task.clone())
     }
     if tasks.is_empty() { return out }
+    let limit = s.share_for_helpers(tasks.len())
+    if limit < LEAST_SHARE {
+        for id in ids { out.insert(id.clone(), "error: too few tokens are left for agents. Look yourself") }
+        return out
+    }
 
     Person.tell(.HelpersBegin(titles.clone()))
-    let reports = Helpers.ask(s, tasks)
+    let reports = Helpers.ask(s, tasks, limit)
     Person.tell(.Goes)
     for i in 0..reports.len() {
         s.used.add(reports[i].used)
         let (steps, tokens) = (reports[i].steps, reports[i].used.total())
         Person.tell(.Reported { title: titles[i].clone(), steps, tokens })
-        out.insert(ids[i].clone(), "$ABOUT_REPORT\n\n${reports[i].words}")
+        out.insert(ids[i].clone(), "$ABOUT_REPORT\n\n${start_of(reports[i].words, LONGEST_REPORT)}")
     }
     out
 }
@@ -775,7 +930,8 @@ priv fn Session.change(mut s: Session, change: Change) -> str
     if change.before.is_some() && !s.known.contains(change.path) {
         fail ToolError { why: "read the file first" }
     }
-    if s.mode != .Edit {
+    let is_asked = s.mode != .Edit
+    if is_asked {
         match Person.allow(.Change(change.clone())) {
             .No | .NoInProject => fail ToolError { why: "the person said no to this change" }
             .Stop => s.stop()?
@@ -785,6 +941,7 @@ priv fn Session.change(mut s: Session, change: Change) -> str
     }
     make_change(change)?
     let made = change.clone()
+    if !is_asked { Person.tell(.Changed { change: change.clone(), folder: s.folder.clone() }) }
     let note = s.after_change(mut made)
     s.note(made)
     s.has_changed = true

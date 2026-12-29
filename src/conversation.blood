@@ -17,6 +17,8 @@ pub struct Desk {
     pub began: str
     /// Tools of the servers, once these were started.
     pub outer: Option<Vec<OuterTool>> = .None
+    /// Servers for tools that an editor named.
+    pub more_servers: Vec<ServerPlan> = []
     /// The branch of the worktree, when it works in one.
     pub branch: str = ""
     /// Whether a program reads what it writes.
@@ -132,8 +134,9 @@ priv fn talk(mut session: Session, task: str, mut desk: Desk) -> u8
     }
 }
 
-/// Works on a task. What stands beside it is only for the model.
-priv fn do_task(mut session: Session, task: str, beside: str, mut desk: Desk) -> u8
+/// Works on a task until its end, keeps the conversation, and runs the hooks that follow.
+priv fn run_task(mut session: Session, task: str, beside: str, mut desk: Desk)
+    -> std.Result<Option<Ending>, ModelError>
     needs {
         Model,
         Person,
@@ -151,6 +154,7 @@ priv fn do_task(mut session: Session, task: str, beside: str, mut desk: Desk) ->
     session.project.refresh()
     start_servers(mut session, mut desk)
     let named = session.read_mentions(task)
+    if Person.wishes() is .Some(wishes) { session.follow_wishes(wishes) }
     session.begin(task)
     if !beside.is_empty() { session.hear(beside) }
     if !named.is_empty() { session.hear(named) }
@@ -159,6 +163,7 @@ priv fn do_task(mut session: Session, task: str, beside: str, mut desk: Desk) ->
     Person.tell(.TaskBegins)
     while ending is .Ok(.None) {
         for words in Person.written() { session.add(words) }
+        if Person.wishes() is .Some(wishes) { session.follow_wishes(wishes) }
         // Before each step, so that a closed terminal costs no more than one of them.
         keep(desk.began, session.record()) ?? ()
         ending = try session.step()
@@ -176,6 +181,26 @@ priv fn do_task(mut session: Session, task: str, beside: str, mut desk: Desk) ->
             let _ = complain("this conversation cannot be kept: $kind")
         }
     }
+    ending
+}
+
+/// Works on a task. What stands beside it is only for the model.
+priv fn do_task(mut session: Session, task: str, beside: str, mut desk: Desk) -> u8
+    needs {
+        Model,
+        Person,
+        Stop,
+        Outer,
+        Helpers,
+        Jobs,
+        std.sys.Fs,
+        std.sys.Process,
+        std.sys.Env,
+        std.sys.Stdio,
+        std.sys.Clock,
+    }
+{
+    let ending = run_task(mut session, task, beside, mut desk)
     if desk.is_for_program {
         say_end(ending, session.used)
         return match ending {
@@ -236,11 +261,13 @@ priv fn run_by_person(mut session: Session, line: str, desk: Desk)
 priv const OWN: str = "!"
 
 /// The person says something more in the middle of a task.
-priv fn Session.add(mut s: Session, words: str)
+pub fn Session.add(mut s: Session, words: str)
     needs { Person, std.sys.Fs, std.sys.Env }
 {
     let named = s.read_mentions(words)
     s.hear(words)
+    // So that it stays word for word when the conversation is summed up.
+    s.task = "${s.task}\n\n(Later I wrote:) $words"
     if !named.is_empty() { s.hear(named) }
     s.show_images()
 }
@@ -260,7 +287,9 @@ priv fn start_servers(mut session: Session, mut desk: Desk)
         return
     }
     let all: Vec<OuterTool> = []
-    for plan in plans_of(desk.folder) {
+    let plans = plans_of(desk.folder)
+    for plan in desk.more_servers { plans.push(plan.clone()) }
+    for plan in plans {
         let line = "${plan.name}: ${plan.line()}"
         if plan.is_from_project && !session.project.servers.contains(line) {
             match Person.allow(.StartServer { name: plan.name.clone(), line: plan.line() }) {

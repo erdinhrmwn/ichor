@@ -20,7 +20,8 @@ priv fn place(folder: str, path: str) -> str needs { std.sys.Fs } fails { ToolEr
     let whole = std.path.normalize_in(.Posix, if is_full(given) { given } else { "$folder/$given" })
     if !is_below(folder, whole) { fail ToolError { why: "$path is outside of the project" } }
     if is_secret(whole) { fail ToolError { why: "$path may hold secrets, and is not for tools" } }
-    if whole != folder && is_away(kept_away(folder), whole[folder.len() + 1..]) {
+    let away = kept_away(folder)?
+    if whole != folder && is_away(away, whole[folder.len() + 1..]) {
         fail ToolError { why: "the person keeps $path away from agents, in $AWAY_FILE" }
     }
 
@@ -32,6 +33,9 @@ priv fn place(folder: str, path: str) -> str needs { std.sys.Fs } fails { ToolEr
     }
     if !is_below(folder, real) { fail ToolError { why: "$path leads outside of the project" } }
     if is_secret(real) { fail ToolError { why: "$path leads to what may hold secrets" } }
+    if real != folder && is_away(away, real[folder.len() + 1..]) {
+        fail ToolError { why: "$path leads to what the person keeps away from agents, in $AWAY_FILE" }
+    }
     whole
 }
 

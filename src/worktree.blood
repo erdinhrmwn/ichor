@@ -62,7 +62,7 @@ priv fn same_folder(repo: git.Repo, folder: str, place: str) -> str needs { std.
 
 /// Git itself makes it, as that also runs the hooks of the repository.
 priv fn add_worktree(repo: git.Repo, place: str, branch: str)
-    needs { std.sys.Fs, std.sys.Process }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
     fails { ToolError }
 {
     let head = (try git.refs.resolve_head(repo)).ok() ?? .None
@@ -79,6 +79,7 @@ priv fn add_worktree(repo: git.Repo, place: str, branch: str)
     let command = std.sys.command("git")
     for word in words { std.sys.arg(mut command, word) }
     command.cwd = repo.root.clone()
+    command.env = .Some(clean_environment())
     try { let _ = std.sys.Process.run(command)? } catch {
         std.sys.IoError { kind, .. } => fail ToolError { why: "git did not run: $kind" }
         std.sys.Nonzero { output } => fail ToolError { why: start_of(visible(output.stderr.trim()), GLIMPSE) }

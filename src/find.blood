@@ -66,7 +66,7 @@ priv fn files_below(project: str, folder: str) -> Vec<str>
     }
     let files = found.items_view().to_vec()
     files.sort()
-    let away = kept_away(project)
+    let away = kept_away(project)?
     [ file.clone() for file in files if !is_secret(file) && !is_away(away, file) ]
 }
 

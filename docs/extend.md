@@ -25,7 +25,7 @@ customers/
 *.sqlite
 ```
 
-Ichor does not change that file itself. A command that you allow can still read what is named there.
+It has to be a text in UTF-8, or no file is read until it is. Ichor does not change it itself. A command that you allow can still read what is named there.
 
 ## Skills
 
@@ -76,7 +76,7 @@ A hook is a command of yours that runs at a certain moment. Write them into `~/.
 | `after_change` | after each change to a file. What it makes of the file is what counts | `ICHOR_FILE`, from the project on |
 | `after_task` | when a task has been answered | |
 
-The model is told when a hook fails, and what it wrote. Hooks run in the folder of the project without a question, and in the sandbox when that is on. A project cannot bring any of its own.
+The model is told when a hook fails, and what it wrote. Hooks run in the folder of the project without a question, and in the sandbox when that is on. A project cannot bring any of its own. When `hooks.json` cannot be read, commands are refused until that is mended.
 
 They are lines for `sh`, and on Windows for PowerShell, where you write `$env:ICHOR_FILE`.
 

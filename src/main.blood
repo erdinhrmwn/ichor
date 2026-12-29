@@ -2,13 +2,14 @@
 namespace ichor
 
 /// The same as in `package.blood`: `tools/release.sh` makes sure of that.
-priv const VERSION: str = "0.9.0"
+priv const VERSION: str = "1.0.0"
 
 priv const HELP: str = """
     Ichor, a coding agent for the terminal.
 
     Usage: ichor [--sandbox] [--worktree NAME] [--model NAME] [TASK]
            ichor --yes [--json] [--worktree NAME] [--model NAME] TASK
+           ichor acp [--sandbox]
            ichor setup
            ichor update
            ichor --version
@@ -29,6 +30,8 @@ priv const HELP: str = """
     --json is for programs, together with --yes: each event is one line of JSON then.
 
     While it asks, / shows what else it can do, such as going on with an earlier conversation.
+
+    acp is for editors that speak the Agent Client Protocol, such as Zed. They start it themselves.
 
     setup asks for your server and the key for it, and keeps both in ~/.config/ichor/.env. It also runs
     by itself the first time.
@@ -62,6 +65,16 @@ pub fn main() -> u8 {
             return if set_up(theme_for(std.sys.Stdio.is_tty(1))).is_some() { 0 } else { 1 }
         }
         if args.len() == 1 && args[0] == "update" { return update() }
+        if args.len() > 0 && args[0] == "acp" {
+            provide { std.tasks.PoolTasks, Post.Live } { return serve_acp(args.slice(1, args.len())) }
+        }
+        if args.len() > 2 && args[0] == TALKER_OPTION {
+            let .Some(server) = server_to_use(Theme.none(), false) else { return 1 }
+            let number = std.num.parse_u64(args[1]) ?? 0
+            provide { std.tasks.PoolTasks, Client.Live } {
+                return talk_to_editor(number, args[2], server, args.len() > 3)
+            }
+        }
         if args.len() == 1 && args[0] == HELPER_OPTION { return work_as_helper() }
         if args.len() == 1 && args[0] == KEEPER_OPTION {
             provide { std.tasks.PoolTasks } { return work_as_keeper() }
@@ -154,6 +167,29 @@ pub fn main() -> u8 {
     }
 }
 
+/// Works for an editor. What is not a message of the protocol goes to the output for errors.
+priv fn serve_acp(options: Vec<str>) -> u8
+    needs {
+        Post,
+        std.tasks.Tasks,
+        std.sys.Fs,
+        std.sys.Process,
+        std.sys.Signals,
+        std.sys.Env,
+        std.sys.Stdio,
+        std.sys.Tty,
+        std.sys.Clock,
+    }
+{
+    let is_fenced = settings().uses_sandbox && has_sandbox()
+    for option in options {
+        if option != "--sandbox" { return complain("there is no option $option for acp: see --help") }
+        if !has_sandbox() { return complain("there is no sandbox on Windows yet") }
+        is_fenced = true
+    }
+    serve_editor(server_to_use(Theme.none(), false).is_some(), is_fenced)
+}
+
 /// Finds a model, unless one is wanted by its name, and works until the person has enough.
 priv fn work_at(mut desk: Desk, task: str, wanted: str) -> u8
     needs {
@@ -193,8 +229,10 @@ priv fn greeting(desk: Desk, session: Session) -> str needs { std.sys.Fs, std.sy
 }
 
 /// The folder where it was started. Not all of the computer, and not all that belongs to the person.
-priv fn project_folder() -> str needs { std.sys.Fs, std.sys.Env } fails { ToolError } {
-    let folder = real_path(".") catch {
+priv fn project_folder() -> str needs { std.sys.Fs, std.sys.Env } fails { ToolError } { project_at(".")? }
+
+priv fn project_at(path: str) -> str needs { std.sys.Fs, std.sys.Env } fails { ToolError } {
+    let folder = real_path(path) catch {
         std.sys.IoError { .. } => fail ToolError { why: "cannot tell which folder this is" }
     }
     let home = real_path(home()) ?? home()

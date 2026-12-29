@@ -52,6 +52,8 @@ test "hooks come from the person alone, and a broken file runs none" {
         std.sys.write_text("/home/.config/ichor/hooks.json", "{\"after_task\":[\"say done\"]}")?
         assert hooks_of().after_task == ["say done"] && hooks_of().after_change.is_empty()
         std.sys.write_text("/home/.config/ichor/hooks.json", "{\"after_task\":")?
-        assert hooks_of().after_task.is_empty()
+        assert hooks_of().after_task.is_empty() && hooks_of().is_broken
+        std.sys.write_text("/home/.config/ichor/hooks.json", "\u{feff}{\"after_task\":[\"x\"]}")?
+        assert hooks_of().after_task == ["x"] && !hooks_of().is_broken
     }
 }

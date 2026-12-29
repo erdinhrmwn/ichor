@@ -21,7 +21,7 @@ pub service Stop {
 pub layer Stop.AtCtrlC: Stop needs { std.sys.Signals, std.sys.Process } fails { std.sys.IoError } {
     let watcher: std.sync.Mutex<std.sys.SignalWatcher> = listen()?
     let asked: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
-    let ends: std.sync.Mutex<Ends> = std.sync.Mutex.new(Ends { watchers: Vec.new_linear() })
+    let ends: std.sync.Mutex<Ends> = no_ends()
     let is_ending: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     defer stop_listening(move watcher)
     defer forget_ends(move ends)
@@ -44,8 +44,31 @@ pub layer Stop.AtCtrlC: Stop needs { std.sys.Signals, std.sys.Process } fails { 
     }
 }
 
+/// Ctrl-C is the cancelling of the editor here.
+pub layer Stop.ByEditor: Stop needs { Client, std.sys.Signals, std.sys.Process } {
+    let ends: std.sync.Mutex<Ends> = no_ends()
+    let is_ending: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    defer forget_ends(move ends)
+
+    fn is_asked() -> bool {
+        if is_end_wanted(ends) { is_ending.store(true, .SeqCst) }
+        is_ending.load(.SeqCst) || Client.is_over()
+    }
+    fn forget() {}
+    fn hold_end() { listen_for_end(ends) }
+    fn let_end() {
+        if is_end_wanted(ends) { is_ending.store(true, .SeqCst) }
+        std.sync.Mutex.with(ends) { mut e => close_all(mut e) }
+        if is_ending.load(.SeqCst) { std.sys.Process.kill(own_number(), std.os.SIGTERM) ?? () }
+    }
+}
+
 /// Listens for what ends the program, but only while a command runs.
 priv linear struct Ends { watchers: Vec<std.sys.SignalWatcher> }
+
+priv fn no_ends() -> std.sync.Mutex<Ends> {
+    std.sync.Mutex.new(Ends { watchers: Vec.new_linear() })
+}
 
 /// Not every system has these signals. Then the program ends as it always did.
 priv fn listen_for_end(ends: std.sync.Mutex<Ends>) needs { std.sys.Signals } {

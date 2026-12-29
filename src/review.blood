@@ -4,7 +4,7 @@ namespace ichor
 
 /// Of larger differences the agent gets the beginning, and reads the rest itself.
 priv const MOST_REVIEWED: u64 = 200_000
-priv const REVIEW_LIMITS: Limits = Limits { turns: 30, tokens: 1_000_000 }
+priv const REVIEW_LIMITS: Limits = Limits { turns: 30, tokens: 500_000 }
 
 priv const REVIEW: str = """
     You review a change in the project of a person, before they commit it. You can read and search files, and
@@ -45,7 +45,12 @@ priv fn review(mut session: Session, desk: Desk)
         }
     }
     // Secrets are for no model, also not when they have changed.
-    let away = kept_away(desk.folder)
+    let away = kept_away(desk.folder) catch {
+        ToolError { why } => {
+            let _ = complain(why)
+            return
+        }
+    }
     let patches = [ one.patch() for one in all if !is_secret(one.path) && !is_away(away, one.path) ]
     if patches.is_empty() {
         let _ = complain("nothing is different from the last commit")
@@ -61,16 +66,15 @@ priv fn review(mut session: Session, desk: Desk)
     agent.limits = REVIEW_LIMITS
     agent.begin("Review this change:\n\n${start_of(std.text.join(patches, "\n"), MOST_REVIEWED)}")
     Person.tell(.TaskBegins)
-    let ending: std.Result<Option<Ending>, ModelError> = .Ok(.None)
-    while ending is .Ok(.None) { ending = try agent.step() }
-    Person.tell(.TaskEnds { is_stopped: ending is .Ok(.Some(.Stopped)) })
+    let ending = agent.look_until_done()
+    Person.tell(.TaskEnds { is_stopped: ending is .Ok(.Stopped) })
     session.used.add(agent.used)
     match ending {
-        .Ok(.Some(.Answered(words))) => {
+        .Ok(.Answered(words)) => {
             session.hear("$REVIEWED\n\n$words")
             keep(desk.began, session.record()) ?? ()
         }
-        .Ok(.Some(.Stopped)) => say(noted(desk.theme, "stopped", "the review is not finished"))
+        .Ok(.Stopped) => say(noted(desk.theme, "stopped", "the review is not finished"))
         .Err(problem) => {
             let _ = complain(words_of(problem))
         }

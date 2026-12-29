@@ -23,6 +23,8 @@ pub struct Voice {
     priv work: Option<Work> = .None
     /// What an agent that helps looks at.
     priv looks_at: str = ""
+    /// What agents have used until now.
+    priv spent: u64 = 0
     /// When that began, or when the last word was said.
     priv since: u64 = 0
     priv typing: Typing
@@ -45,6 +47,10 @@ pub fn Voice.tell(mut v: Voice, theme: Theme, event: Event)
     if event is .Passes { return v.tick(theme) }
     if event is .Looks(about) {
         v.looks_at = about.clone()
+        return
+    }
+    if event is .Spent { tokens } {
+        v.spent = tokens
         return
     }
     let is_screen = std.sys.Stdio.is_tty(1)
@@ -74,7 +80,7 @@ pub fn Voice.tell(mut v: Voice, theme: Theme, event: Event)
             v.end_thoughts(theme)
             v.work = .None
         }
-        .Passes | .Looks(_) => {}
+        .Passes | .Looks(_) | .Spent { .. } => {}
         .Thinks(words) => if v.shows_thoughts {
             if !v.is_thinking {
                 say("\n")
@@ -110,6 +116,9 @@ pub fn Voice.tell(mut v: Voice, theme: Theme, event: Event)
                 say("${visible(without_next(v.kept))}\n\n")
             }
         }
+        .LeavesOut { tokens } => {
+            say(noted(theme, "compact", "${short_number(tokens)} tokens of old results are left out"))
+        }
         .SumsUp => say(noted(theme, "compact", "it got long, so it is summed up"))
         .AsksAgain { why, seconds } => {
             v.end_thoughts(theme)
@@ -121,6 +130,7 @@ pub fn Voice.tell(mut v: Voice, theme: Theme, event: Event)
         }
         .TakesNoEffort => say(noted(theme, "think", "the server does not take a wish for that"))
         .Uses { tool, about } => say(noted(theme, short_name(tool), about))
+        .Changed { change, folder } => say(change_card(theme, change, folder, screen_width()))
         .Ran { output, end, tenths } => {
             say(output_card(theme, output, "$end${short_time(tenths)}", screen_width()))
         }
@@ -131,6 +141,7 @@ pub fn Voice.tell(mut v: Voice, theme: Theme, event: Event)
         .HelpersBegin(titles) => {
             for title in titles { say(noted(theme, "agent", fitting(title, screen_width() - MARGIN))) }
             v.work = .Some(.Helping)
+            v.spent = 0
             v.since = std.sys.Clock.now()
         }
         .Reported { title, steps, tokens } => {
@@ -212,9 +223,11 @@ priv fn Voice.moving_line(mut v: Voice, theme: Theme, work: Work, width: u64) ->
     let can_write = v.typing.is_on() && v.typing.is_empty()
     let time = time_of(lasted / 1_000_000_000, can_write)
     let looks_at = if v.looks_at.is_empty() { "" } else { "  ${fitting(v.looks_at, WIDEST / 3)}" }
+    let is_counting = work == .Helping && v.spent > 0
+    let spent = if is_counting { "  ${short_number(v.spent)} tokens" } else { "" }
     let step = step_now(v.steps)
     let place = if step.is_empty() { "" } else { "  ${fitting(step, WIDEST / 2)}" }
-    let line = fitting("${work.words()}$looks_at$place$time", width - 2)
+    let line = fitting("${work.words()}$spent$looks_at$place$time", width - 2)
     "${theme.accent}${SIGNS[v.sign % SIGNS.len()]}${theme.plain} ${theme.quiet}$line${theme.plain}"
 }
 

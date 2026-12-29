@@ -1,0 +1,310 @@
+/// Ichor inside an editor, by the Agent Client Protocol: messages of JSON-RPC, one in a line, through the
+/// input and the output. The editor shows the conversations and asks the person.
+///
+/// The program that the editor starts only passes messages on. Each conversation is a program of its own, so
+/// several can work at once, and one that breaks harms no other.
+namespace ichor
+
+priv const ACP_VERSION: u64 = 1
+/// JSON-RPC leaves the codes from here on to programs. This one means that a sign-in is missing.
+priv const NEEDS_SETUP: i32 = -32000
+/// Seconds that a conversation gets to end its commands and its servers.
+priv const LONGEST_FAREWELL: u64 = 6
+priv const UNKNOWN_SESSION: str = "there is no such session"
+
+@derive(std.Json)
+priv struct AcpHello { @std.Json(rename: "clientCapabilities") can: Option<AcpAbilities> = .None }
+
+@derive(std.Json)
+priv struct AcpAbilities { session: Option<AcpSessionAbilities> = .None }
+
+@derive(std.Json)
+priv struct AcpSessionAbilities { notices: Option<std.json.Value> = .None }
+
+@derive(std.Json)
+priv struct AcpFolder { cwd: str = "" }
+
+/// What is meant for one conversation.
+pub struct Mailbox {
+    id: str
+    /// Messages that were not passed on yet.
+    lines: Vec<str> = []
+    /// Requests that have no answer yet, which it owes the editor also when it breaks.
+    owed: Vec<jsonrpc.Id> = []
+    is_gone: bool = false
+}
+
+/// Between the editor and the conversations.
+pub shareable service Post {
+    fn write(line: str)
+    /// Makes a place for a conversation. Returns its number.
+    fn open(id: str) -> u64
+    fn id_of(number: u64) -> str
+    /// The number of a conversation. When it was loaded again, the later one counts.
+    fn number_of(id: str) -> Option<u64>
+    /// Whether there is still somebody to take it.
+    fn send(number: u64, line: str, owes: Option<jsonrpc.Id>) -> bool
+    fn take(number: u64) -> Vec<str>
+    fn has_answered(number: u64, id: jsonrpc.Id)
+    /// A conversation is over. Returns what it still owed.
+    fn leave(number: u64) -> Vec<jsonrpc.Id>
+    fn close()
+    /// Whether a conversation has to end: the editor has left, or the same one was loaded again.
+    fn is_over(number: u64) -> bool
+    /// Whether an earlier program still works on the same conversation.
+    fn has_to_wait(number: u64) -> bool
+}
+
+pub layer Post.Live: Post needs { std.sys.Stdio } {
+    let boxes: std.sync.Mutex<Vec<Mailbox>> = std.sync.Mutex.new([])
+    let out: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+    let is_closed: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+
+    fn write(line: str) {
+        std.sync.Mutex.with(out) { mut count =>
+            count += 1
+            std.sys.Stdio.write_out("$line\n") ?? ()
+        }
+    }
+    fn open(id: str) -> u64 {
+        std.sync.Mutex.with(boxes) { mut all =>
+            all.push(Mailbox { id: id.clone() })
+            all.len() - 1
+        }
+    }
+    fn id_of(number: u64) -> str { std.sync.Mutex.with(boxes) { mut all => all[number].id.clone() } }
+    fn number_of(id: str) -> Option<u64> { std.sync.Mutex.with(boxes) { mut all => last_named(all, id) } }
+    fn send(number: u64, line: str, owes: Option<jsonrpc.Id>) -> bool {
+        std.sync.Mutex.with(boxes) { mut all =>
+            if number >= all.len() || all[number].is_gone { return false }
+            all[number].lines.push(line.clone())
+            if owes is .Some(id) { all[number].owed.push(id.clone()) }
+            true
+        }
+    }
+    fn take(number: u64) -> Vec<str> {
+        std.sync.Mutex.with(boxes) { mut all => std.mem.take(mut all[number].lines) }
+    }
+    fn has_answered(number: u64, id: jsonrpc.Id) {
+        std.sync.Mutex.with(boxes) { mut all =>
+            all[number].owed = [ one.clone() for one in all[number].owed if one != id ]
+        }
+    }
+    fn leave(number: u64) -> Vec<jsonrpc.Id> {
+        std.sync.Mutex.with(boxes) { mut all =>
+            all[number].is_gone = true
+            std.mem.take(mut all[number].owed)
+        }
+    }
+    fn close() { is_closed.store(true, .SeqCst) }
+    fn is_over(number: u64) -> bool {
+        is_closed.load(.SeqCst) || std.sync.Mutex.with(boxes) { mut all => is_replaced(all, number) }
+    }
+    fn has_to_wait(number: u64) -> bool {
+        std.sync.Mutex.with(boxes) { mut all => has_earlier(all, number) }
+    }
+}
+
+priv fn has_earlier(all: Vec<Mailbox>, number: u64) -> bool {
+    all[0..number].any({ one => !one.is_gone && one.id == all[number].id })
+}
+
+priv fn is_replaced(all: Vec<Mailbox>, number: u64) -> bool {
+    all[number + 1..].any({ one => !one.is_gone && one.id == all[number].id })
+}
+
+priv fn last_named(all: Vec<Mailbox>, id: str) -> Option<u64> {
+    for i in 0..all.len() {
+        let number = all.len() - 1 - i
+        if !all[number].is_gone && all[number].id == id { return .Some(number) }
+    }
+    .None
+}
+
+/// Serves an editor until it closes the input.
+priv fn serve_editor(is_ready: bool, is_fenced: bool) -> u8
+    needs {
+        Post,
+        std.tasks.Tasks,
+        std.sys.Fs,
+        std.sys.Process,
+        std.sys.Env,
+        std.sys.Stdio,
+        std.sys.Clock,
+    }
+{
+    scope {
+        let rooms = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let rest = std.bytes.Bytes.new()
+        let is_open = true
+        while is_open {
+            while take_line(mut rest) is .Some(line) {
+                if hear_editor(line, is_ready) is .Some(number) {
+                    rooms.push_linear(fork { attend(number, is_fenced) })
+                }
+            }
+            let count = std.sys.Stdio.read_in(mut rest) catch { std.sys.IoError { .. } => 0 }
+            is_open = count > 0 && rest.len() < LONGEST_MESSAGE
+        }
+        Post.close()
+        rooms.drain_with { move one => std.tasks.Task.join_ok(move one) }
+    }
+    0
+}
+
+/// Takes one message of the editor. Returns the number of a conversation that begins with it.
+priv fn hear_editor(line: str, is_ready: bool) -> Option<u64>
+    needs { Post, std.sys.Fs, std.sys.Env, std.sys.Clock }
+{
+    if line.trim().is_empty() { return .None }
+    let .Some(message) = message_in(line) else {
+        Post.write(refusal_line(jsonrpc.Id.null(), jsonrpc.RpcError.parse_error()))
+        return .None
+    }
+    match message {
+        .Request { request } => return hear_request(line, request, is_ready)
+        .Response { response } => if response.id is .Str { value } {
+            let _ = Post.send(question_in(value).0, line, .None)
+        }
+        .Notification { notification } => {
+            let target = notification.decode_params<AcpTarget>() ?? AcpTarget {}
+            if Post.number_of(target.session) is .Some(number) {
+                let _ = Post.send(number, line, .None)
+            }
+        }
+    }
+    .None
+}
+
+priv fn hear_request(line: str, request: jsonrpc.Request, is_ready: bool) -> Option<u64>
+    needs { Post, std.sys.Fs, std.sys.Env, std.sys.Clock }
+{
+    let target = request.decode_params<AcpTarget>() ?? AcpTarget {}
+    let id = request.id.clone()
+    match request.method {
+        "initialize" => Post.write(answer_line(id, about_ichor()))
+        "session/new" | "session/load" => {
+            if !is_ready {
+                let why = "Ichor does not know your server yet: run `ichor setup` in a terminal"
+                Post.write(refusal_line(id, jsonrpc.RpcError.new(NEEDS_SETUP, why)))
+                return .None
+            }
+            let number = Post.open(if target.session.is_empty() { name_for_now() } else { target.session })
+            let _ = Post.send(number, line, .Some(id))
+            return .Some(number)
+        }
+        "session/list" => {
+            let folder = (request.decode_params<AcpFolder>() ?? AcpFolder {}).cwd
+            Post.write(answer_line(id, sessions_in(folder)))
+        }
+        "session/prompt" | "session/set_mode" | "session/set_config_option" => {
+            let number = Post.number_of(target.session) ?? std.u64.MAX
+            if !Post.send(number, line, .Some(id.clone())) {
+                Post.write(refusal_line(id, jsonrpc.RpcError.invalid_params(UNKNOWN_SESSION.clone())))
+            }
+        }
+        other => Post.write(refusal_line(id, jsonrpc.RpcError.method_not_found_name(other)))
+    }
+    .None
+}
+
+/// Runs a conversation as a program of its own, and passes on what both sides say.
+priv fn attend(number: u64, is_fenced: bool) needs { Post, std.sys.Process, std.sys.Clock } {
+    // Both would write the same file.
+    while Post.has_to_wait(number) { std.time.sleep(std.time.nanos(GLANCE)) }
+    let why = "the conversation ended unexpectedly: begin a new one"
+    try { pass_on(number, start_conversation(number, is_fenced)?) } catch {
+        std.sys.IoError { kind, .. } => why = "the conversation did not start: $kind"
+    }
+    for id in Post.leave(number) {
+        Post.write(refusal_line(id, jsonrpc.RpcError.internal_error(why.clone())))
+    }
+}
+
+priv fn start_conversation(number: u64, is_fenced: bool) -> std.sys.IoChild
+    needs { Post, std.sys.Process }
+    fails { std.sys.IoError }
+{
+    let command = std.sys.command(std.sys.Process.self_path()?)
+    for word in [TALKER_OPTION, "$number", Post.id_of(number)] { std.sys.arg(mut command, word) }
+    if is_fenced { std.sys.arg(mut command, "--sandbox") }
+    let how = std.sys.SpawnOptions { stderr: .Inherit, own_group: true, ..std.sys.SpawnOptions.piped() }
+    std.sys.spawn_io(command, how)?
+}
+
+/// Gives the whole lines of a conversation to the editor. Returns the answers among them.
+priv fn pass_lines(number: u64, mut rest: std.bytes.Bytes) -> Vec<jsonrpc.Response> needs { Post } {
+    let out: Vec<jsonrpc.Response> = []
+    while take_line(mut rest) is .Some(line) {
+        if message_in(line) is .Some(.Response { response }) {
+            Post.has_answered(number, response.id)
+            out.push(response.clone())
+        }
+        Post.write(line)
+    }
+    out
+}
+
+priv fn pass_on(number: u64, move child: std.sys.IoChild) needs { Post, std.sys.Process, std.sys.Clock } {
+    let rest = std.bytes.Bytes.new()
+    let is_open = true
+    // Without a yes to the first request there is no conversation.
+    let is_begun = false
+    let is_refused = false
+    while is_open && !is_refused && !Post.is_over(number) {
+        for line in Post.take(number) { child.write_all("$line\n") ?? () }
+        let count = child.read_stdout_within(mut rest, GLANCE) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => 1
+            std.sys.IoError { .. } => 0
+        }
+        is_open = count > 0
+        for response in pass_lines(number, mut rest) {
+            if !is_begun { is_refused = response.is_err() }
+            is_begun = true
+        }
+    }
+    // It ends by itself when nobody talks to it any more, and stops its commands first.
+    child.close_stdin()
+    let last = std.sys.Clock.now() + LONGEST_FAREWELL * NANOS
+    while is_open && std.sys.Clock.now() < last {
+        let count = child.read_stdout_within(mut rest, GLANCE) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => 1
+            std.sys.IoError { .. } => 0
+        }
+        is_open = count > 0
+        let _ = pass_lines(number, mut rest)
+    }
+    std.sys.IoChild.abort(move child)
+}
+
+/// What Ichor can do for an editor.
+priv fn about_ichor() -> str {
+    let prompts = Fields {}.with("image", "true").with("embeddedContext", "true").done()
+    let can = Fields {}
+        .with("loadSession", "true")
+        .with("promptCapabilities", prompts)
+        .with("mcpCapabilities", Fields {}.with("http", "true").done())
+        .with("sessionCapabilities", Fields {}.with("list", "{}").done())
+        .done()
+    let who = Fields {}.word("name", "ichor").word("title", "Ichor").word("version", VERSION).done()
+    Fields {}
+        .with("protocolVersion", "$ACP_VERSION")
+        .with("agentCapabilities", can)
+        .with("agentInfo", who)
+        .with("authMethods", "[]")
+        .done()
+}
+
+/// The conversations that are kept of a folder, or of all of them.
+priv fn sessions_in(folder: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let all = if folder.is_empty() { latest_records() } else { records_of(real(slashed(folder))) }
+    let shown: Vec<str> = []
+    for kept in all {
+        // As the editor wrote it, which may be by way of a link.
+        let about = Fields {}.word("sessionId", kept.began)
+        about = about.word("cwd", if folder.is_empty() { kept.record.folder } else { folder })
+        shown.push(about.word("title", kept.record.title).done())
+    }
+    Fields {}.with("sessions", list_of(shown)).done()
+}
+
