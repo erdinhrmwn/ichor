@@ -3,6 +3,9 @@ dist/
 /ichor
 /exam/exam
 /site/site
+/tools/release
+# Left behind when a test fails
+/.ichor-test-*
 /exam/results/
 # Never in the history
 .env

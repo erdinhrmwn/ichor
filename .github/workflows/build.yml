@@ -41,7 +41,8 @@ jobs:
           sudo apparmor_parser -r /etc/apparmor.d/bwrap
 
       - name: Test, build and pack
-        run: tools/release.sh
+        working-directory: tools
+        run: blood check && blood lint && blood test && blood run release.main
 
       - name: Tell what the program needs
         if: runner.os == 'Linux'

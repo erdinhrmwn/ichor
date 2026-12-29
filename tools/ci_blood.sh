@@ -26,7 +26,7 @@ case "$(uname -s) $(uname -m)" in
     ;;
 esac
 
-for pin in workspace.blood exam/workspace.blood site/workspace.blood; do
+for pin in workspace.blood exam/workspace.blood site/workspace.blood tools/workspace.blood; do
   grep -q "toolchain: \"$version\"" "$pin" || { echo "ci_blood: $pin wants another version" >&2; exit 1; }
 done
 

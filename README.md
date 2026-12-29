@@ -50,9 +50,10 @@ blood check && blood lint && blood test
 blood build ichor.main -o ichor
 ```
 
-`tools/release.sh` checks everything and packs the files of a release into `dist/`. To install those instead of the latest release:
+`tools/` checks everything and packs the files of a release into `dist/`. To make those, and install them instead of the latest release:
 
 ```bash
+(cd tools && blood run release.main)
 ICHOR_FROM="file://$PWD/dist" ./install.sh
 ```
 

@@ -1,0 +1,243 @@
+/// What a release offers for download: Ichor for this system, with its terms, and a digest of each file. The
+/// same files always make the same archive.
+namespace release
+
+priv const HELP: str = """
+    Checks Ichor, builds it, and packs what a release offers for download into dist/. It publishes nothing.
+
+    Usage: release                For this system.
+           release linux-x86_64   For Intel and AMD, on a system with their C library for cross-compiling.
+
+    Start it in the folder tools.
+    """
+
+priv const DIST: str = "dist"
+priv const SUMS: str = "SHA256SUMS"
+/// A program that everybody may run, and a text that everybody may read.
+priv const PROGRAM_RIGHTS: u32 = 493
+priv const TEXT_RIGHTS: u32 = 420
+/// Terms of Blood and its library, of which parts are in the program.
+priv const TERMS: [str; 3] = ["LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"]
+
+/// Why there is no release.
+priv struct Problem { why: str }
+
+/// A system that Ichor is built for.
+priv struct System { name: str, program: str, archive: str }
+
+/// A file in the archive.
+priv struct Part { path: str, rights: u32, bytes: Vec<u8> }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.contains("--help") || args.len() > 1 {
+            say("$HELP\n")
+            return if args.contains("--help") { 0 } else { 2 }
+        }
+        try {
+            let here = this_system()?
+            let wanted = if args.is_empty() { here.clone() } else { args[0].clone() }
+            make_release(here, wanted)?
+            0
+        } catch {
+            Problem { why } => {
+                std.sys.Stdio.eprintln("release: $why")
+                1
+            }
+        }
+    }
+}
+
+priv fn make_release(here: str, wanted: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
+    fails { Problem }
+{
+    if wanted != here && wanted != "linux-x86_64" {
+        fail Problem { why: "only linux-x86_64 can be built on another system" }
+    }
+    let system = system_named(wanted)
+    let version = version_in(read_text("../package.blood")?)
+    if version.is_empty() { fail Problem { why: "package.blood names no version" } }
+    if !read_text("../src/main.blood")?.contains("VERSION: str = \"$version\"") {
+        fail Problem { why: "main.blood and package.blood name different versions" }
+    }
+
+    for verb in ["check", "lint", "test"] { run("blood", [verb.clone()], [])? }
+    let build: Vec<str> = ["build", "--release"]
+    if wanted != here {
+        build.push("--target")
+        build.push("x86_64-unknown-linux-gnu")
+    }
+    for word in ["ichor.main", "-o", system.program.clone()] { build.push(word.clone()) }
+    // For every processor of its kind, and not only for ones as new as this one.
+    run("blood", build, ["BLOOD_CPU=generic"])?
+    if wanted == here {
+        let program = std.sys.Fs.resolve("../${system.program}") catch {
+            std.sys.IoError { kind, .. } => fail Problem { why: "there is no program: $kind" }
+        }
+        run(program, ["--version"], [])?
+    }
+
+    let parts = parts_of(system)?
+    let archive = if wanted.starts_with("windows") { zipped(parts)? } else { tarred(parts)? }
+    std.sys.Fs.make_dir_all("../$DIST") catch {
+        std.sys.IoError { kind, .. } => fail Problem { why: "cannot make $DIST: $kind" }
+    }
+    write("../$DIST/${system.archive}", archive)?
+    write("../$DIST/$SUMS", std.bytes.of_str(digests()?))?
+    say("Version $version is ready:\n${read_text("../$DIST/$SUMS")?}")
+}
+
+/// The files of the archive. No file may tell where it was built.
+priv fn parts_of(system: System) -> Vec<Part> needs { std.sys.Fs, std.sys.Env } fails { Problem } {
+    let program = read("../${system.program}")?
+    let home = std.sys.home_dir() ?? ""
+    if home.is_empty() { fail Problem { why: "nobody knows the home folder" } }
+    if std.bytes.find(program, 0, program.len(), std.bytes.of_str(home)) < program.len() {
+        fail Problem { why: "the program holds a path of this computer" }
+    }
+    let parts: Vec<Part> = [
+        Part { path: system.program.clone(), rights: PROGRAM_RIGHTS, bytes: program }
+        Part { path: "LICENSE", rights: TEXT_RIGHTS, bytes: read("../LICENSE")? }
+    ]
+    let place = terms_of_blood()?
+    for name in TERMS {
+        parts.push(Part { path: "licenses/blood-$name", rights: TEXT_RIGHTS, bytes: read("$place/$name")? })
+    }
+    parts
+}
+
+/// The folder with the terms. They lie beside Blood, or one folder above it on Windows.
+priv fn terms_of_blood() -> str needs { std.sys.Fs, std.sys.Env } fails { Problem } {
+    let found = std.sys.which("blood", .BinaryOnly) ?? fail Problem { why: "blood is not in the PATH" }
+    let real = (std.sys.Fs.resolve(found) ?? found).replace("\\", "/")
+    let folder = std.path.parent_in(.Posix, real) ?? "."
+    for place in [folder.clone(), "$folder/.."] {
+        if std.sys.Fs.exists("$place/${TERMS[1]}") ?? false { return place.clone() }
+    }
+    fail Problem { why: "there are no terms beside $real" }
+}
+
+priv fn tarred(parts: Vec<Part>) -> Vec<u8> fails { Problem } {
+    let out: Vec<u8> = []
+    try {
+        let writer = tar.Writer.for_format(.Ustar, tar.Options.standard())
+        for part in parts {
+            let header = tar.Header.file(part.path, part.bytes.len())
+            header.mode = part.rights
+            header.uname = "root"
+            header.gname = "root"
+            writer.write_entry(header, part.bytes, mut out)?
+        }
+        tar.Writer.finish(move writer, mut out)?
+    } catch {
+        _ => fail Problem { why: "the files do not fit into an archive" }
+    }
+    let packed = std.compress.gzip.compress(out)
+    // Read once more, as nobody looks into an archive before it is on another computer.
+    let again = std.compress.gzip.decompress(packed, out.len()) catch {
+        _ => fail Problem { why: "the archive cannot be read" }
+    }
+    if again != out { fail Problem { why: "the archive holds something else" } }
+    packed
+}
+
+priv fn zipped(parts: Vec<Part>) -> Vec<u8> fails { Problem } {
+    try {
+        let archive = zip.Archive.new()
+        for part in parts { archive.put(part.path, part.bytes, .Deflated)? }
+        let packed = zip.Archive.to_bytes(archive)
+        let options = zip.Options.default()
+        let again = zip.Archive.from_bytes_with(packed, options)?
+        for part in parts {
+            if again.bytes(part.path, options)? != part.bytes {
+                fail Problem { why: "the archive holds another ${part.path}" }
+            }
+        }
+        packed
+    } catch {
+        Problem { why } => fail Problem { why }
+        _ => fail Problem { why: "the files do not fit into an archive" }
+    }
+}
+
+/// A line for each archive in dist, as `sha256sum` writes and reads them.
+priv fn digests() -> str needs { std.sys.Fs } fails { Problem } {
+    let entries = std.sys.Fs.list("../$DIST") catch {
+        std.sys.IoError { kind, .. } => fail Problem { why: "cannot look into $DIST: $kind" }
+    }
+    let names = [ entry.name.clone() for entry in entries if entry.name.starts_with("ichor-") ]
+    names.sort()
+    let out = ""
+    for name in names {
+        let digest = std.crypto.sha256(read("../$DIST/$name")?)
+        out.push("${std.enc.hex_str_in(digest, .Lower)}  $name\n")
+    }
+    out
+}
+
+/// What stands behind `version:`, or nothing.
+priv fn version_in(text: str) -> str {
+    for line in text.lines() {
+        if line.starts_with("    version: \"") { return line.split("\"")[1].clone() }
+    }
+    ""
+}
+
+priv fn system_named(name: str) -> System {
+    let is_windows = name.starts_with("windows")
+    System {
+        name: name.clone()
+        program: if is_windows { "ichor.exe" } else { "ichor" }
+        archive: "ichor-$name.${if is_windows { "zip" } else { "tar.gz" }}"
+    }
+}
+
+priv fn this_system() -> str needs { std.sys.Env } fails { Problem } {
+    match std.os.target() {
+        .MacOs => "macos-arm64"
+        .Windows => "windows-x86_64"
+        .Linux => if std.os.host_arch() == .Some(.Aarch64) { "linux-arm64" } else { "linux-x86_64" }
+        _ => fail Problem { why: "there is no release for this system" }
+    }
+}
+
+/// Runs a program in the folder of the project. What it writes is seen as it comes.
+priv fn run(program: str, words: [str], variables: [str])
+    needs { std.sys.Process, std.sys.Env }
+    fails { Problem }
+{
+    let command = std.sys.command(program)
+    for word in words { std.sys.arg(mut command, word) }
+    command.cwd = ".."
+    command.stdout = .Inherit
+    command.stderr = .Inherit
+    let all = [ "$name=$value" for (name, value) in std.sys.Env.vars() ]
+    for variable in variables { all.push(variable.clone()) }
+    command.env = .Some(all)
+    let done = std.sys.Process.run_status(command) catch {
+        std.sys.IoError { kind, .. } => fail Problem { why: "$program does not start: $kind" }
+    }
+    if !(done.status is .Code(0)) {
+        fail Problem { why: "$program ${std.text.join(words.to_vec(), " ")} failed" }
+    }
+}
+
+priv fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, .. } => fail Problem { why: "cannot read $path: $kind" }
+    }
+}
+
+priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { Problem } {
+    std.text.from_utf8_lossy(read(path)?)
+}
+
+priv fn write(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.write_durable(path, bytes, .Stable) catch {
+        std.sys.IoError { kind, .. } => fail Problem { why: "cannot write $path: $kind" }
+    }
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) ?? () }

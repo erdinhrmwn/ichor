@@ -1,0 +1,10 @@
+/// Checks Ichor, builds it, and packs what a release offers for download.
+Package {
+    name: "release"
+    version: "0.1.0-dev"
+    entry: "release.main"
+    deps: [
+        Dep { name: "tar", source: .Blood },
+        Dep { name: "zip", source: .Blood },
+    ]
+}

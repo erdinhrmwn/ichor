@@ -1,0 +1,33 @@
+namespace release
+
+priv fn some_parts() -> Vec<Part> {
+    [
+        Part { path: "ichor", rights: PROGRAM_RIGHTS, bytes: std.bytes.of_str("program ".repeat(9000)) }
+        Part { path: "licenses/a.txt", rights: TEXT_RIGHTS, bytes: std.bytes.of_str("terms") }
+    ]
+}
+
+test "an archive has every file with its rights, and is the same every time" {
+    let packed = tarred(some_parts())?
+    assert packed == tarred(some_parts())?
+    let reader = tar.Reader.with_options(tar.Options.extract())
+    reader.push(std.compress.gzip.decompress(packed, 1_000_000)?)
+    reader.finish()
+    let found: Vec<str> = []
+    loop {
+        match reader.next()? {
+            .Entry(header) => found.push("${header.path} ${header.mode} ${header.uid} ${header.mtime}")
+            .Data { .. } | .EntryEnd => {}
+            .End | .NeedMore => break
+        }
+    }
+    assert found == ["ichor 493 0 0", "licenses/a.txt 420 0 0"]
+    assert zipped(some_parts())? == zipped(some_parts())?
+}
+
+test "the version is the one of the package" {
+    assert version_in("Package {\n    name: \"ichor\"\n    version: \"1.2.3\"\n}\n") == "1.2.3"
+    assert version_in("") == ""
+    assert system_named("windows-x86_64").archive == "ichor-windows-x86_64.zip"
+    assert system_named("linux-arm64").archive == "ichor-linux-arm64.tar.gz"
+}
