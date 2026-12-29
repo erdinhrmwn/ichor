@@ -62,8 +62,8 @@ answers[:] = [[("ask_agent", {"task": "look"}), ("ask_agent", {"task": "look too
 # writing while it works
 def slowly(t):
     for k in t: c.key(k)
-PAUSE[0] = 3; n = len(bodies); answers[:] = [[("read_file", {"path": "a.txt"})], "Seen it."]; c.until("commands", 3); c.key("look"); c.key("\r"); time.sleep(.8); slowly("use X"); c.key("\x1b[D"); c.key("\x7f"); c.key("t\u00e9 "); time.sleep(.3); o = c.until(None, .2); check("what is written is shown below", "use t\u00e9" in o, o); c.key("\r"); o = c.until("Seen it", 15)
-last = bodies[n + 1]["messages"][-1]; check("the next step gets it", last["role"] == "user" and last["content"] == "use t\u00e9 X", last); check("and not a second time", len(bodies) == n + 2, len(bodies) - n)
+PAUSE[0] = 3; n = len(bodies); answers[:] = [[("read_file", {"path": "a.txt"})], "Seen it."]; c.until("commands", 3); c.key("look"); c.key("\r"); time.sleep(.8); slowly("use X"); c.key("\x1b[D"); c.key("\x7f"); c.key("t\u00e9 "); time.sleep(.3); o = c.until(None, .2); check("what is written is shown below", "uset\u00e9 X" in o, o); c.key("\r"); o = c.until("Seen it", 15)
+last = bodies[n + 1]["messages"][-1]; check("the next step gets it", last["role"] == "user" and last["content"] == "uset\u00e9 X", last); check("and not a second time", len(bodies) == n + 2, len(bodies) - n)
 answers[:] = [[("run", {"command": "echo x > made.txt"})], "Ran it."]; c.until("commands", 3); c.key("run it"); c.key("\r"); time.sleep(1); slowly("yes y"); o = c.until("waits until", 8); check("a question waits for a line", "waits until" in o and not os.path.exists(os.path.join(PROJECT, "made.txt")), o)
 c.key("\x15"); o = c.until("allow", 5); time.sleep(.5); check("it asks once the line is gone", "arrows and Enter" in o, o); c.key("y"); o = c.until("Ran it", 40); check("and then takes the answer", os.path.exists(os.path.join(PROJECT, "made.txt")), o)
 PAUSE[0] = 6; c.until("commands", 3); c.key("long"); c.key("\r"); time.sleep(1); slowly("half"); c.key("\x03"); o = c.until("stopped", 10); o += c.until("half", 5); check("Ctrl-C still stops, and the draft comes back", "stopped" in o and "half" in o, o); PAUSE[0] = 0; answers[:] = []; c.key("\x15")
