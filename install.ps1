@@ -1,6 +1,6 @@
 # Installs Ichor on Windows, or updates it:
 #
-#   irm https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.ps1 | iex
+#   irm https://erdinhrmwn.github.io/ichor/install.ps1 | iex
 #
 # $env:ICHOR_BIN   the folder to install to, instead of %LOCALAPPDATA%\Programs\Ichor
 # $env:ICHOR_FROM  a folder to take the files from, instead of the latest release

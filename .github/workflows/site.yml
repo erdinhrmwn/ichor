@@ -8,6 +8,8 @@ on:
       - docs/**
       - exam/README.md
       - site/**
+      - install.sh
+      - install.ps1
       - tools/ci_blood.sh
       - .github/workflows/site.yml
   workflow_dispatch:

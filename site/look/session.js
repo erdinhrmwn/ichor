@@ -202,5 +202,5 @@ document.querySelectorAll('[data-tabs]').forEach(startTabs);
 const contents = document.querySelector('.contents');
 if (contents) followReading(contents);
 // What Ichor prints is marked as text. Nobody needs to copy that.
-const COMMANDS = '.text pre:not(:has(.language-text)), .tabs pre';
+const COMMANDS = '.text pre:not(:has(.language-text)), .install pre';
 if (navigator.clipboard) document.querySelectorAll(COMMANDS).forEach(addCopyButton);

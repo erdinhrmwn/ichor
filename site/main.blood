@@ -48,6 +48,9 @@ priv const COPIED: [str; 6] = [
     "fonts/plex-mono-400.otf", "fonts/plex-mono-700.otf", "fonts/OFL.txt"
 ]
 
+/// The installers lie at the root of the project, and get a short address here.
+priv const INSTALLERS: [str; 2] = ["install.sh", "install.ps1"]
+
 priv enum Problem { Problem { why: str } }
 
 priv fn text_of(path: str) -> str needs { std.sys.Fs } fails { Problem } {
@@ -116,6 +119,11 @@ priv fn with_breaks(html: str) -> str {
         // The first line begins with the end of the tag, which has no options in it.
         let lines: Vec<str> = []
         let inside = part[0..end].clone()
+        // Examples with colours have tags in them, and no long addresses.
+        if inside.contains("<") {
+            out.push("<pre><code$part")
+            continue
+        }
         for line in inside.split("\n") { lines.push(with_whole_options(line)) }
         let code = std.text.join(lines, "\n").replace("</span>", "<end>").replace("/", "/<wbr>")
         out.push(code.replace("/<wbr>/<wbr>", "//").replace("<end>", "</span>"))
@@ -224,6 +232,7 @@ priv fn build() -> u64 needs { std.sys.Fs } fails { Problem } {
         }
         save(name, bytes)?
     }
+    for name in INSTALLERS { save(name, std.bytes.of_str(text_of("../$name")?))? }
     made.len()
 }
 

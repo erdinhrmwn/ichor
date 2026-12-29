@@ -1,21 +1,25 @@
-<main id="content" class="home">
-<section class="first">
-<div class="claim">
-<h1 class="badge">Ichor</h1>
-<p class="tagline">A coding agent for your terminal that <a class="stamp" href="safety.html#what-needs-your-yes">asks first</a>.</p>
-<p class="about">Say what you want. It reads your project, shows you every change, and waits for your yes. It works with any model behind an OpenAI-compatible server.</p>
-
-<div class="tabs" data-tabs aria-label="Install Ichor">
+<main id="content">
+<section class="hero">
+<h1>The coding agent that <span class="stamp">asks first</span></h1>
+<p>Ichor works in your terminal. It reads your project, shows you every change, and waits for your yes. Use any model behind an OpenAI-compatible server, also one on your own computer.</p>
+<div class="install" data-tabs aria-label="Install Ichor">
 <div data-tab="macOS and Linux">
-<pre><code>curl -fsSL https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.sh | sh</code></pre>
+<pre><code>curl -fsSL https://erdinhrmwn.github.io/ichor/install.sh | sh</code></pre>
 </div>
 <div data-tab="Windows" data-windows>
-<pre><code>irm https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.ps1 | iex</code></pre>
+<pre><code>irm https://erdinhrmwn.github.io/ichor/install.ps1 | iex</code></pre>
 </div>
 </div>
 <p class="then">Then type <code>ichor</code> in your project. <a href="start.html">Get started</a></p>
-</div>
+</section>
 
+<section class="band">
+<div class="told">
+<h2>You have the last word</h2>
+<p>Every change and every command waits for your yes, until you say otherwise.</p>
+<p>Answer the question here to see how that goes. It is a replay, so nothing really runs.</p>
+<p>A command that you allow can do what you can. On macOS and Linux, a sandbox can keep it in your project. <a href="safety.html">What protects you</a></p>
+</div>
 <div class="session" id="session" role="region" aria-label="An example session">
 <div class="lines" aria-live="polite">
 <p class="task"><span class="sign">›</span> The discount is added to the price. Fix it.</p>
@@ -56,12 +60,48 @@
 </div>
 </section>
 
-<section class="part">
-<h2>What to expect</h2>
-<dl class="rows">
-<div><dt><a href="safety.html">You decide</a></dt><dd>It changes a file or runs a command only after your yes. A command that you allow can do what you can. On macOS and Linux, a sandbox can keep it in your project.</dd></div>
-<div><dt><a href="use.html#checks">It checks its work</a></dt><dd>Allow it once, and your own tests run after every change. When one fails, the model repairs what it broke.</dd></div>
-<div><dt><a href="extend.html">It knows your setup</a></dt><dd>It reads AGENTS.md and the skills that you wrote for Claude Code, and uses your MCP servers.</dd></div>
-</dl>
+<section class="features">
+<h2>What else it does</h2>
+<div>
+<h3><a href="use.html#checks">Checks its own work</a></h3>
+<p>Allow it once, and your own tests run after every change. When one fails, the model repairs what it broke.</p>
+<pre><code><span class="removed">✗</span> bun test  <span class="quiet">2.1 s</span>
+<span class="quiet">  expected 90, received 110</span>
+<span class="added">✓</span> bun test  <span class="quiet">2.0 s</span></code></pre>
+</div>
+<div>
+<h3><a href="use.html#commands">Takes it back</a></h3>
+<p><code>/undo</code> takes back what the last task changed in your files. <code>/diff</code> shows what is different from your last commit.</p>
+<pre><code><b>›</b> /undo
+<span class="quiet">undone  src/price.js
+undone  src/cart.js</span></code></pre>
+</div>
+<div>
+<h3><a href="use.html#send-out-agents">Sends out agents</a></h3>
+<p>Up to four look things up at the same time. Only their reports come back, so your conversation stays short.</p>
+<pre><code><span class="quiet">agent   Where are discounts applied?
+agent   Which tests cover the checkout?
+agent   reported after 6 answers, 18.2k tokens</span></code></pre>
+</div>
+<div>
+<h3><a href="use.html#modes">Goes at your pace</a></h3>
+<p>Shift-Tab switches between asking for everything, changing files freely, and only making a plan.</p>
+<pre><code>asks first
+<span class="quiet">changes files freely
+only plans</span></code></pre>
+</div>
+<div>
+<h3><a href="use.html#show-it-an-image">Sees what you see</a></h3>
+<p>Drag a screenshot into the terminal, or name it with <code>@</code>. Your model has to support images.</p>
+<pre><code><b>›</b> Why is the button cut off in @shot.png?
+<span class="quiet">read    shot.png</span></code></pre>
+</div>
+<div>
+<h3><a href="extend.html">Knows your setup</a></h3>
+<p>It follows your AGENTS.md, uses the skills that you wrote for Claude Code, and works with your MCP servers.</p>
+<pre><code><span class="quiet">rules   AGENTS.md
+server  docs: 12 tools
+skill   release</span></code></pre>
+</div>
 </section>
 </main>

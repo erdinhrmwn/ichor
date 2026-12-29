@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs Ichor, or updates it:
 #
-#   curl -fsSL https://raw.githubusercontent.com/erdinhrmwn/ichor/main/install.sh | sh
+#   curl -fsSL https://erdinhrmwn.github.io/ichor/install.sh | sh
 #
 # ICHOR_BIN   the folder to install to, instead of ~/.local/bin
 # ICHOR_FROM  the address to download from, instead of the latest release
