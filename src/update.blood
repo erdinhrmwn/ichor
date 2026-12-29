@@ -14,29 +14,14 @@ priv fn version_in(answer: str) -> Option<str> {
     let start = answer.find(TAG) catch { NotFound => return .None }
     let rest = answer[start + TAG.len()..].clone()
     let end: u64 = 0
-    while end < rest.len() && (rest.byte(end) == '.' || is_digit(rest.byte(end))) { end += 1 }
+    while end < rest.len() && !std.text.is_ascii_space(rest.byte(end)) { end += 1 }
     let version = rest[0..end].clone()
-    if numbers_of(version).len() == 3 { .Some(version) } else { .None }
-}
-
-priv fn is_digit(byte: u8) -> bool { byte >= '0' && byte <= '9' }
-
-/// The three numbers of a version, or fewer when it is none.
-priv fn numbers_of(version: str) -> Vec<u64> {
-    let out: Vec<u64> = []
-    for part in version.split(".") {
-        out.push(std.num.parse_u64(part) catch { std.Malformed { .. } | std.Overflow { .. } => return [] })
-    }
-    out
+    if (try semver.Version.parse(version)).is_ok() { .Some(version) } else { .None }
 }
 
 priv fn is_newer(version: str, than: str) -> bool {
-    let (one, other) = (numbers_of(version), numbers_of(than))
-    if one.len() != 3 || other.len() != 3 { return false }
-    for i in 0..3 {
-        if one[i] != other[i] { return one[i] > other[i] }
-    }
-    false
+    let (one, other) = (try semver.Version.parse(version), try semver.Version.parse(than))
+    if one is .Ok(new) && other is .Ok(old) { new > old } else { false }
 }
 
 /// Where the last answer of the server is kept.

@@ -101,9 +101,9 @@ priv fn read_skill(skills: Vec<Skill>, given: SkillArguments) -> str
         let text = start_of(text_of(place(skill.folder, given.file)?)?, BYTES_AT_ONCE)
         if given.file != "SKILL.md" { return text }
 
-        let files: Vec<str> = []
-        add_from_folder(mut files, skill.folder, skill.folder)
-        let others = [ file.clone() for file in files if file != "SKILL.md" && !is_secret(file) ]
+        let roots: Vec<std.path.OsPath> = [std.path.OsPath.from_str(skill.folder)]
+        let found = files_in(skill.folder, walk.Options { roots, hidden: true, no_ignore: true })
+        let others = [ file.clone() for file in found.items_view() if file != "SKILL.md" && !is_secret(file) ]
         let shown = others.slice(0, std.num.min(others.len(), MOST_SKILL_FILES))
         let list = if shown.is_empty() { "" } else { " Its other files: ${std.text.join(shown, ", ")}." }
         return "This skill is in ${skill.folder}.$list\n\n$text"

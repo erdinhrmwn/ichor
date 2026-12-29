@@ -44,7 +44,7 @@ questions and in the folder where it is started. Their options change, so look a
 
 | Agent | |
 |---|---|
-| `ichor` | tried with a server that answers by a script |
+| `ichor` | tried with a model: it passed all ten, once each |
 | `claude`, `codex`, `opencode` | written after their documentation, and not tried yet |
 
 ## What makes it fair

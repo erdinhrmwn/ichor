@@ -1,0 +1,50 @@
+namespace ichor
+
+/// Writes these files, each with its own name in it.
+priv fn write_files(folder: str, paths: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for path in paths {
+        std.sys.Fs.make_dir_all(folder_of("$folder/$path") ?? folder)?
+        std.sys.write_text("$folder/$path", path)?
+    }
+}
+
+test "without Git .gitignore counts all the same, and folders of what was built are left out" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        write_files("/project", ["a.txt", "sub/b.log", "sub/c.txt", "node_modules/x.js", ".hidden", ".env"])?
+        std.sys.write_text("/project/.gitignore", "*.log\n")?
+        assert files_below("/project", ".")? == [".gitignore", ".hidden", "a.txt", "sub/c.txt"]
+        assert files_below("/project", "sub")? == ["sub/c.txt"]
+        assert list_files("/project", ListArguments { folder: "sub" })? == "sub/c.txt\n"
+        assert search("/project", SearchArguments { pattern: "^sub/." })? == "sub/c.txt:1: sub/c.txt\n"
+    }
+}
+
+/// Lets Git do something in a folder.
+priv fn let_git(folder: str, words: [str])
+    needs { std.sys.Process }
+    fails { std.sys.IoError, std.sys.Nonzero }
+{
+    let command = std.sys.command("git")
+    for word in words { std.sys.arg(mut command, word) }
+    command.cwd = folder.clone()
+    let _ = std.sys.Process.run(command)?
+}
+
+test "of a repository the files are found that belong to it" {
+    provide { std.sys.Host } {
+        let folder = "${real_path(".")?}/.ichor-test-find-${std.sys.Process.pid()}"
+        std.sys.Fs.make_dir_all(folder)?
+        defer std.sys.Fs.remove_tree(folder) ?? ()
+        write_files(folder, ["a.txt", "dist/kept.js", "dist/built.js", "other/b.txt", "deep/dist/c.js"])?
+        std.sys.write_text("$folder/.gitignore", "dist\n")?
+        let_git(folder, ["init", "-q"])?
+        let_git("$folder/other", ["init", "-q"])?
+        // Ignored, but somebody wanted this one.
+        let_git(folder, ["add", "-f", "dist/kept.js"])?
+        assert files_below(folder, ".")? == [".gitignore", "a.txt", "dist/kept.js"]
+        std.sys.Fs.remove("$folder/dist/kept.js")?
+        assert files_below(folder, ".")? == [".gitignore", "a.txt"]
+        // A folder that is asked for by its name is shown, also when it is ignored.
+        assert files_below(folder, "dist")? == ["dist/built.js"]
+    }
+}

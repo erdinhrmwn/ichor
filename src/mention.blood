@@ -59,7 +59,7 @@ priv fn Session.attach_image(mut s: Session, path: str) -> str
 /// Reads what a text names. Files that are not there, or that no tool may read, are left out: then the words
 /// are only words.
 pub fn Session.read_mentions(mut s: Session, text: str) -> str
-    needs { Person, std.sys.Fs, std.sys.Process, std.sys.Env }
+    needs { Person, std.sys.Fs, std.sys.Env }
 {
     let out = ""
     for path in mentions_in(text) {

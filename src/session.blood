@@ -7,6 +7,9 @@ priv const INSTRUCTIONS: str = """
 
     - Look before you change: read a file before you edit it, and find out how the project is tested.
     - Make the smallest change that solves the task, in the style of the code around it.
+    - Change files with edit_file and write_file, and not with commands, also when there are many: only those
+      changes are shown to the person, and can be taken back. Programs that belong to the project may change
+      files, such as its formatter.
     - After a change run the tests, or whatever shows that it works. Say so plainly when you could not.
     - The person is asked before a file is changed and before a command is run. When they say no, do not try
       to get the same done another way: say what you wanted, or ask.

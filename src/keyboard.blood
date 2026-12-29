@@ -188,7 +188,7 @@ priv fn down(rows: u64) -> str { if rows == 0 { "" } else { "\x1b[${rows}B" } }
 
 /// Lets the person choose a file of the project, or go on writing when none fits.
 priv fn choose_file(theme: Theme, keyboard: Keyboard, folder: str) -> str
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Process, std.sys.Env }
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Env }
 {
     let files = files_below(folder, ".") catch { ToolError { .. } => return "@" }
     let menu = Menu.with_search(files, "")

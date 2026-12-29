@@ -9,12 +9,16 @@ blood build ichor.main -o ichor           # ./ichor is ignored by Git
 - Blood 0.0.26, pinned in `workspace.blood`. The language: `blood guide`, its standard library: `blood guide std`.
 - Tests need no key, server or network. Running `ichor` itself needs a server and a key, from
   `ichor setup` or from `ICHOR_ENDPOINT` and `ICHOR_API_KEY`. `./ichor --help` needs neither.
-- The version stands in `package.blood` and `main.blood`, and `tools/release.sh` compares them. It publishes
+- The version stands in `package.blood` and `main.blood`, and `tools/` compares them when it packs a release. It publishes
   nothing.
+- Before you write something, look for it in `std` and then in Blood's packages (`blood guide packages`). In use are
+  `diff`, `fuzzy`, `git`, `html`, `image`, `jsonrpc`, `regex`, `semver`, `syntax`, `walk` and `yaml`.
 - What differs on Windows belongs into `system.blood`. Paths have forward slashes everywhere else.
 - What each file in `src/` is for stands in a table in `README.md`.
 - `exam/` is a package of its own: tasks for agents, and what runs them. `./exam check` in there takes no tokens.
   Never start `./exam run` without being asked: it takes tokens that somebody pays for.
+- `tools/` and `site/` are packages of their own, in Blood like the rest. Only what runs before Blood is there is
+  written in shell: the installers, and `tools/ci_blood.sh`.
 
 ## How it is set out
 
