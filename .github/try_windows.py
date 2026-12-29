@@ -7,7 +7,7 @@ ICHOR = os.path.abspath("ichor.exe"); bodies = []; answers = []; bad = []
 def write(name, data): open(os.path.join(PROJECT, name), "wb").write(data)
 write("a.txt", b"one\r\ntwo\r\nthree\r\n"); write(".env", b"KEY=DUMMY-SECRET"); write("src/b.ts", b"export const b = 1\n")
 subprocess.run(["git", "init", "-q"], cwd=PROJECT)
-PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f8cfc000000301010018dd8db00000000049454e44ae426082")
+PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f8af600000037101506124d89e0000000049454e44ae426082")
 open(os.path.join(HOME, "shot 1.png"), "wb").write(PNG)
 
 class Model(http.server.BaseHTTPRequestHandler):

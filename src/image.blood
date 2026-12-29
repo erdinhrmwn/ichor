@@ -69,7 +69,7 @@ priv fn for_a_server(bytes: [u8]) -> (str, Vec<u8>) fails { ToolError } {
     ("image/png", png)
 }
 
-priv const NO_IMAGE: str = "it cannot be shown. PNG, JPEG, GIF, WebP, BMP and TIFF can"
+priv const NO_IMAGE: str = "only PNG, JPEG, GIF, WebP, BMP and TIFF can be shown, and this is none of them or is damaged"
 
 /// The path of an image that was dragged into the terminal: that arrives as a paste of its path, with a
 /// backslash before each space, or in quotes. Nothing for any other text.

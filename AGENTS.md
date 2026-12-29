@@ -11,6 +11,7 @@ blood build ichor.main -o ichor           # ./ichor is ignored by Git
   `ichor setup` or from `ICHOR_ENDPOINT` and `ICHOR_API_KEY`. `./ichor --help` needs neither.
 - The version stands in `package.blood` and `main.blood`, and `tools/release.sh` compares them. It publishes
   nothing.
+- What differs on Windows belongs into `system.blood`. Paths have forward slashes everywhere else.
 - What each file in `src/` is for stands in a table in `README.md`.
 - `exam/` is a package of its own: tasks for agents, and what runs them. `./exam check` in there takes no tokens.
   Never start `./exam run` without being asked: it takes tokens that somebody pays for.

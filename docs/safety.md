@@ -53,6 +53,10 @@ It asks you first in there too. What you allow in the sandbox is not allowed wit
 
 Ichor uses `sandbox-exec`, a part of macOS. Apple marks it as deprecated, but it still works in current versions. A command can still talk to programs on your computer, such as a database, and what it starts in the background goes on.
 
+### On Windows
+
+There is no sandbox on Windows itself yet. In WSL 2 you get the one for Linux.
+
 ### On Linux
 
 Ichor uses bubblewrap, which you [install once](start.md#linux). It is stricter in some ways, and looser in one:
