@@ -76,6 +76,9 @@ ICHOR_FROM="file://$PWD/dist" ./install.sh
 | `person.blood`, `terminal.blood`, `theme.blood` | who is asked, and how it looks |
 | `stream.blood` | answers that come in pieces |
 | `editor.blood`, `keyboard.blood`, `menu.blood` | the line to write in, the keys, and the lists to choose from |
+| `typing.blood` | what the person writes while it works |
+| `asking.blood` | questions of the model, and the steps of a task |
+| `clipboard.blood` | images that were copied |
 | `conversation.blood`, `command.blood` | one task after the other, and the commands between them |
 | `record.blood` | conversations that are kept |
 | `kept.blood` | files that several Ichors write to |

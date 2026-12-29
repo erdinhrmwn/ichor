@@ -153,7 +153,12 @@ priv fn models_of(theme: Theme, server: Server) -> u64
     fails { ModelError }
 {
     try {
-        provide { Stop.AtCtrlC, Person.AtTerminal(theme.clone(), "/"), Model.Live(server.clone()) } {
+        provide {
+            Stop.AtCtrlC,
+            Keys.Nobody,
+            Person.AtTerminal(theme.clone(), "/"),
+            Model.Live(server.clone()),
+        } {
             Model.offers()?.len()
         }
     } catch {

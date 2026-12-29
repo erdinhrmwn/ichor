@@ -25,37 +25,57 @@ pub struct Voice {
     priv looks_at: str = ""
     /// When that began, or when the last word was said.
     priv since: u64 = 0
-    /// The moving line is on the screen, and its sign is this one.
-    priv is_drawn: bool = false
+    priv typing: Typing
+    priv steps: Vec<Step> = []
+    /// When the person did something here for the last time.
+    priv seen: u64 = 0
+    /// What stands below the text now: how far the cursor is under the end of it, and the column of that end.
+    priv drawn: Option<(u64, u64)> = .None
+    /// Which sign was drawn last.
     priv sign: u64 = 0
 }
 
 priv fn new_voice(theme: Theme) -> std.sync.Mutex<Voice> {
-    std.sync.Mutex.new(Voice { painter: Painter.new(theme, WIDEST) })
+    std.sync.Mutex.new(Voice { painter: Painter.new(theme, WIDEST), typing: Typing.new() })
 }
 
 pub fn Voice.tell(mut v: Voice, theme: Theme, event: Event)
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Env, std.sys.Clock }
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Env, std.sys.Clock, Keys }
 {
+    if event is .Passes { return v.tick(theme) }
+    if event is .Looks(about) {
+        v.looks_at = about.clone()
+        return
+    }
     let is_screen = std.sys.Stdio.is_tty(1)
+    v.clear()
     match event {
+        .TaskBegins => {
+            v.steps = []
+            v.seen = std.sys.Clock.now()
+            v.typing.begin()
+        }
+        .TaskEnds { is_stopped } => {
+            v.typing.end()
+            if !is_stopped { v.call_person("Ichor has finished") }
+        }
+        .Steps(steps) => {
+            say(shown_steps(theme, v.steps, steps, screen_width()))
+            v.steps = steps.clone()
+        }
         .Waits(work) => {
             v.shows_thoughts = is_screen && settings().shows_thoughts
             v.end_thoughts(theme)
-            v.clear()
             v.work = .Some(work)
             v.since = std.sys.Clock.now()
-            v.draw(theme, work)
         }
         .Goes => {
             v.looks_at = ""
             v.end_thoughts(theme)
-            v.clear()
             v.work = .None
         }
-        .Passes => v.tick(theme)
+        .Passes | .Looks(_) => {}
         .Thinks(words) => if v.shows_thoughts {
-            v.clear()
             if !v.is_thinking {
                 say("\n")
                 v.painter = Painter.new(Theme.none(), screen_width())
@@ -65,7 +85,6 @@ pub fn Voice.tell(mut v: Voice, theme: Theme, event: Event)
         }
         .Begins => {
             v.end_thoughts(theme)
-            v.clear()
             say("\n")
             v.work = .None
             v.is_speaking = is_screen
@@ -76,7 +95,6 @@ pub fn Voice.tell(mut v: Voice, theme: Theme, event: Event)
         .Says(words) => if is_screen {
             let shown = v.painter.add(words)
             if !shown.is_empty() {
-                v.clear()
                 say(shown)
                 v.since = std.sys.Clock.now()
             }
@@ -84,7 +102,6 @@ pub fn Voice.tell(mut v: Voice, theme: Theme, event: Event)
             v.kept.push(words)
         }
         .Ends => {
-            v.clear()
             v.is_speaking = false
             if is_screen {
                 say(v.painter.finish())
@@ -96,7 +113,6 @@ pub fn Voice.tell(mut v: Voice, theme: Theme, event: Event)
         .SumsUp => say(noted(theme, "compact", "it got long, so it is summed up"))
         .AsksAgain { why, seconds } => {
             v.end_thoughts(theme)
-            v.clear()
             say(noted_loud(theme, "lost", "$why. Asking again in $seconds s"))
         }
         .Uses { tool, about } => say(noted(theme, short_name(tool), about))
@@ -112,7 +128,6 @@ pub fn Voice.tell(mut v: Voice, theme: Theme, event: Event)
             v.work = .Some(.Helping)
             v.since = std.sys.Clock.now()
         }
-        .Looks(about) => v.looks_at = about.clone()
         .Reported { title, steps, tokens } => {
             let cost = "  $steps answers, ${short_number(tokens)} tokens"
             let room = screen_width() - std.num.min(MARGIN + cost.len(), screen_width())
@@ -122,6 +137,8 @@ pub fn Voice.tell(mut v: Voice, theme: Theme, event: Event)
         .AllChecked => say("\n")
         .Failed { tool, why } => say(noted(theme, short_name(tool), "no: $why"))
     }
+    let is_new = event is .Waits(_) || event is .HelpersBegin(_)
+    if is_new || v.typing.is_on() && !v.typing.is_empty() { v.draw(theme) }
 }
 
 priv fn Voice.end_thoughts(mut v: Voice, theme: Theme) needs { std.sys.Stdio } {
@@ -130,39 +147,153 @@ priv fn Voice.end_thoughts(mut v: Voice, theme: Theme) needs { std.sys.Stdio } {
     say("${theme.quiet}${v.painter.finish()}${theme.plain}\n")
 }
 
-/// Moves the line on, if there is something to wait for.
-priv fn Voice.tick(mut v: Voice, theme: Theme) needs { std.sys.Stdio, std.sys.Clock } {
-    if v.is_thinking { return }
-    if v.work is .Some(work) { v.draw(theme, work) }
+/// Takes keys, and moves the line on, if there is something to wait for.
+priv fn Voice.tick(mut v: Voice, theme: Theme)
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Clock, Keys }
+{
+    let has_keys = v.typing.read()
+    if has_keys { v.seen = std.sys.Clock.now() }
+    let is_moving = v.work_now().is_some() && (std.sys.Clock.now() - v.since) / TURN != v.sign
+    if has_keys || is_moving { v.draw(theme) }
+}
+
+/// What is waited for, as far as that has to be said.
+priv fn Voice.work_now(v: Voice) -> Option<Work> needs { std.sys.Clock } {
+    if v.is_thinking || v.work.is_some() { return if v.is_thinking { .None } else { v.work } }
     // A table is held back until it is complete, which looks as if nothing happened.
     let is_silent = std.sys.Clock.now() > v.since + SILENCE
-    if v.is_speaking && is_silent && v.painter.is_at_start() { v.draw(theme, .Writing) }
+    if v.is_speaking && is_silent && v.painter.is_at_start() { .Some(.Writing) } else { .None }
 }
 
-/// Only a terminal can take a line back.
-priv fn Voice.draw(mut v: Voice, theme: Theme, work: Work) needs { std.sys.Stdio, std.sys.Clock } {
-    if theme.plain.is_empty() { return }
+/// Draws what stands below the text: the moving line, and what the person is writing. Only a terminal can
+/// take lines back.
+priv fn Voice.draw(mut v: Voice, theme: Theme)
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Clock }
+{
+    let width = screen_width()
+    let rows: Vec<str> = []
+    if v.work_now() is .Some(work) && !theme.plain.is_empty() { rows.push(v.moving_line(theme, work, width)) }
+    let first = rows.len()
+    let (written, cursor) = v.typing.rows(theme, width)
+    for row in written { rows.push(row.clone()) }
+    let out = v.taken_back()
+    if rows.is_empty() {
+        say(out)
+        return
+    }
+
+    let column = if v.is_speaking || v.is_thinking { v.painter.column } else { 0 }
+    if cursor is .Some(spot) { cursor = .Some(TypingSpot { row: first + spot.row, column: spot.column }) }
+    let (shown, depth) = below(rows, cursor, column)
+    v.drawn = .Some((depth, column))
+    say("$out$shown")
+}
+
+/// Rows below a text that ends at this column, and how far the cursor is under that end then. It stands where
+/// the person writes, or else at the end of the last row.
+priv fn below(rows: Vec<str>, cursor: Option<TypingSpot>, column: u64) -> (str, u64) {
+    // The text may end in the middle of a row, which stays.
+    let start: u64 = if column > 0 { 1 } else { 0 }
+    let shown = "${"\r\n".repeat(start)}${std.text.join(rows, "\r\n")}"
+    let last = rows.len() - 1
+    let .Some(spot) = cursor else { return (shown, start + last) }
+    ("$shown${up(last - spot.row)}${to_column(spot.column)}", start + spot.row)
+}
+
+/// The line with the sign that turns.
+priv fn Voice.moving_line(mut v: Voice, theme: Theme, work: Work, width: u64) -> str needs { std.sys.Clock } {
     let lasted = std.sys.Clock.now() - v.since
-    let sign = lasted / TURN
-    if v.is_drawn && sign == v.sign { return }
-    v.is_drawn = true
-    v.sign = sign
-    let time = time_of(lasted / 1_000_000_000)
+    v.sign = lasted / TURN
+    let can_write = v.typing.is_on() && v.typing.is_empty()
+    let time = time_of(lasted / 1_000_000_000, can_write)
     let looks_at = if v.looks_at.is_empty() { "" } else { "  ${fitting(v.looks_at, WIDEST / 3)}" }
-    let line = "${work.words()}$looks_at$time"
-    say("\r\x1b[K${theme.accent}${SIGNS[sign % SIGNS.len()]}${theme.plain} ${theme.quiet}$line${theme.plain}")
+    let step = step_now(v.steps)
+    let place = if step.is_empty() { "" } else { "  ${fitting(step, WIDEST / 2)}" }
+    let line = fitting("${work.words()}$looks_at$place$time", width - 2)
+    "${theme.accent}${SIGNS[v.sign % SIGNS.len()]}${theme.plain} ${theme.quiet}$line${theme.plain}"
 }
 
-priv fn Voice.clear(mut v: Voice) needs { std.sys.Stdio } {
-    if v.is_drawn { say("\r\x1b[K") }
-    v.is_drawn = false
+/// What takes away all that stands below the text, and brings the cursor back to its end.
+priv fn Voice.taken_back(mut v: Voice) -> str {
+    let .Some((rows, column)) = v.drawn else { return "" }
+    v.drawn = .None
+    "${up(rows)}${to_column(column)}$CLEAR_BELOW"
+}
+
+pub fn Voice.clear(mut v: Voice) needs { std.sys.Stdio } { say(v.taken_back()) }
+
+/// Lines for the model, which stay on the screen from now on.
+pub fn Voice.written(mut v: Voice, theme: Theme) -> Vec<str> needs { std.sys.Stdio } {
+    let lines = v.typing.take()
+    if lines.is_empty() { return lines }
+    v.clear()
+    for line in lines { say(sent_line(theme, line)) }
+    lines
+}
+
+/// Whether a question has to wait, as the person is writing something else.
+pub fn Voice.has_to_wait(mut v: Voice, theme: Theme) -> bool
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Clock, Keys }
+{
+    let _ = v.typing.read()
+    if !v.typing.is_busy() {
+        v.clear()
+        return false
+    }
+    v.draw(theme)
+    true
+}
+
+/// Says why a question is not asked yet. That is only worth a line when there is something to finish.
+pub fn Voice.tell_to_finish(mut v: Voice, theme: Theme)
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Clock }
+{
+    if v.typing.editor.text.is_empty() { return }
+    v.clear()
+    say(noted_loud(theme, "allow?", "waits until you have sent your line, or deleted it"))
+    v.draw(theme)
+}
+
+/// Lets the terminal call the person, who may be somewhere else after so long.
+pub fn Voice.call_person(mut v: Voice, words: str)
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock }
+{
+    let now = std.sys.Clock.now()
+    let is_away = now > v.seen + AWAY
+    v.seen = now
+    if is_away && std.sys.Stdio.is_tty(1) && settings().calls { say(call(words)) }
+}
+
+/// Some terminals show a message of the system for this. The others at least ring or mark their window.
+priv fn call(words: str) -> str needs { std.sys.Env } {
+    let program = std.sys.Env.var("TERM_PROGRAM") ?? ""
+    let has_messages = program == "iTerm.app" || program == "ghostty" || program == "WezTerm"
+    if has_messages { "\x1b]9;$words\x07" } else { "\x07" }
+}
+
+priv const CLEAR_BELOW: str = "\x1b[J"
+/// Who has done nothing for so long may look at something else.
+priv const AWAY: u64 = 15_000_000_000
+
+priv fn to_column(column: u64) -> str { if column == 0 { "\r" } else { "\r\x1b[${column}C" } }
+
+/// A line of the person, as it stays on the screen.
+priv fn sent_line(theme: Theme, line: str) -> str {
+    let out = ""
+    let rows = visible(line).split("\n")
+    for i in 0..rows.len() {
+        let sign = if i == 0 { "${theme.accent}$SIGN${theme.plain}" } else { "  " }
+        out.push("$sign${theme.strong}${rows[i]}${theme.plain}\n")
+    }
+    out
 }
 
 /// How long it takes so far, and after a while how to stop it.
-priv fn time_of(seconds: u64) -> str {
+priv fn time_of(seconds: u64, can_write: bool) -> str {
     if seconds == 0 { return "" }
     let time = if seconds < 60 { "$seconds s" } else { "${seconds / 60} min ${seconds % 60} s" }
-    if seconds < PATIENT { "  $time" } else { "  $time  Ctrl-C stops" }
+    if seconds < PATIENT { return "  $time" }
+    if can_write { "  $time  Ctrl-C stops, or write to add something" } else { "  $time  Ctrl-C stops" }
 }
 
 /// Tenths of a second, when there were enough of them.

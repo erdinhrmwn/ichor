@@ -1,0 +1,60 @@
+namespace ichor
+
+/// Chooses the first answer, or stops.
+priv layer Person.Answering(is_stopping: bool): Person {
+    fn allow(_question: Question) -> Verdict { .Yes }
+    fn choose(asked: AskArguments) -> Answer {
+        if is_stopping { .Stopped } else { .Said(asked.choices[0].clone()) }
+    }
+    fn tell(_event: Event) {}
+}
+
+priv const QUESTION: str = "{\"question\":\"Which one?\",\"choices\":[\" npm \",\"bun\",\"\"]}"
+
+test "the person answers a question of the model, or stops the task" {
+    let script = [calls("ask_person", QUESTION), says("Fine.")]
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Jobs.Script,
+        Model.Script(script.to_vec()),
+    } {
+        let s = session()
+        provide { Person.Answering(false) } { assert s.work("Go")? == .Answered("Fine.") }
+        assert s.messages[3].words() == "The person answered: npm"
+        let other = session()
+        provide { Person.Answering(true) } { assert other.work("Go")? == .Stopped }
+        // Nobody is there, and the model is told so.
+        let alone = session()
+        provide { Person.Willing } { assert alone.work("Go")? == .Answered("Fine.") }
+        assert alone.messages[3].words() == NOBODY
+    }
+}
+
+test "questions and steps that make no sense are refused" {
+    let one: Vec<str> = ["a", " "]
+    assert (try asked_in(AskArguments { question: "a?", choices: one })).is_err()
+    assert (try steps_in(StepsArguments { steps: [] })).is_err()
+    let odd: Vec<Step> = [Step { step: "a", state: "maybe" }]
+    assert (try steps_in(StepsArguments { steps: odd })).is_err()
+}
+
+test "steps are shown once, and then only what is done" {
+    let steps: Vec<Step> = [Step { step: "Read", state: DOING }, Step { step: "Write" }]
+    assert shown_steps(Theme.none(), [], steps, 80) == "steps   ▸ Read\n        · Write\n"
+    assert step_now(steps) == "1/2 Read"
+    let later: Vec<Step> = [Step { step: "Read", state: DONE }, Step { step: "Write", state: DOING }]
+    assert shown_steps(Theme.none(), steps, later, 80) == "done    Read\n"
+    assert steps_again(later).ends_with("- done: Read\n- doing: Write") && step_now([]) == ""
+}
+
+test "the schema of every tool is JSON" {
+    for tool in ALL_TOOLS {
+        assert std.json.Value.parse(tool.schema())?.get("type")?.as_str() == .Some("object")
+    }
+}

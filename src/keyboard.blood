@@ -27,9 +27,7 @@ pub fn Keyboard.open() -> Keyboard
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty }
     fails { std.sys.IoError }
 {
-    // Windows lets only one who may also write change how a console behaves.
-    let how = if std.os.target() is .Windows { std.sys.OpenHow.ReadWrite } else { std.sys.OpenHow.Read }
-    let file = std.sys.Fs.open(keyboard_file(), how)?
+    let file = std.sys.Fs.open(keyboard_file(), keyboard_rights())?
     match try std.sys.Tty.raw_mode(file) {
         .Ok(before) => {
             say(REPORT_ALL)
@@ -58,20 +56,22 @@ priv fn is_somebody_there() -> bool needs { std.sys.Stdio } {
 /// What a person can name while they write, and what stands below that.
 pub struct Around { pub folder: str, pub skills: Vec<Skill>, pub mode: Mode, pub status: str }
 
-/// Lets the person write, with all keys that a terminal has for that. The hint is what they may want to say.
-/// Nothing when they want to leave.
-priv fn read_answer(theme: Theme, past: Vec<str>, hint: str, mut around: Around) -> Option<str>
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Process, std.sys.Env }
+/// Lets the person write, with all keys that a terminal has for that. The hint is what they may want to say,
+/// and the draft what they have begun already. Nothing when they want to leave.
+priv fn read_answer(theme: Theme, past: Vec<str>, hint: str, draft: str, mut around: Around) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Process, std.sys.Env, std.sys.Clock }
 {
     if !is_somebody_there() { return read_plain(theme) }
     let keyboard = Keyboard.open() catch { std.sys.IoError { .. } => return read_plain(theme) }
-    let answer = write_line(theme, Editor.new(past, hint), keyboard, mut around)
+    let editor = Editor.new(past, hint)
+    editor.show(draft)
+    let answer = write_line(theme, move editor, keyboard, mut around)
     Keyboard.close(move keyboard)
     answer
 }
 
 priv fn write_line(theme: Theme, move editor: Editor, keyboard: Keyboard, mut around: Around) -> Option<str>
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Process, std.sys.Env }
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Process, std.sys.Env, std.sys.Clock }
 {
     let spot = Spot {}
     loop () {
@@ -110,6 +110,13 @@ priv fn write_line(theme: Theme, move editor: Editor, keyboard: Keyboard, mut ar
         if key == .ClearScreen {
             say("\x1b[H\x1b[2J")
             spot.above = 0
+        }
+        // An empty paste is what some terminals make of an image.
+        if key == .PasteImage || key == .Text("") {
+            match image_from_clipboard() {
+                .Some(path) => key = .Text(mention_of(path))
+                .None => around.status = "there is no image to paste"
+            }
         }
         if key is .Text(words) && dragged_image(words) is .Some(path) { key = .Text(mention_of(path)) }
         editor.press(key)
@@ -207,6 +214,18 @@ pub fn Keyboard.size(k: Keyboard) -> (u64, u64) needs { std.sys.Tty } {
 /// The next key, or nothing when the keyboard is gone.
 priv fn read_key() -> Option<Key> needs { std.sys.Stdio } {
     let .Some(byte) = read_byte() else { return .None }
+    key_from(byte)
+}
+
+/// The same for a key that was pressed already. Escape alone is a key too, and nothing may follow it.
+priv fn read_waiting_key() -> Option<Key> needs { std.sys.Stdio, Keys } {
+    let .Some(byte) = read_byte() else { return .None }
+    if byte == ESC && !Keys.is_waiting() { return .Some(.Other) }
+    key_from(byte)
+}
+
+/// The key that begins with this byte.
+priv fn key_from(byte: u8) -> Option<Key> needs { std.sys.Stdio } {
     if byte == ESC { return read_escaped() }
     if byte < 32 || byte == 127 { return .Some(control_key(byte.to_u64())) }
 
@@ -247,6 +266,7 @@ priv fn control_key(code: u64) -> Key {
         14 => .Down
         16 => .Up
         21 => .CutBefore
+        22 => .PasteImage
         23 => .WordBackspace
         _ => .Other
     }
@@ -258,6 +278,7 @@ priv fn option_key(code: u64) -> Key {
         'b' => .WordLeft
         'f' => .WordRight
         'd' => .WordDelete
+        'v' => .PasteImage
         10 | 13 => .NewLine
         8 | 127 => .WordBackspace
         _ => .Other

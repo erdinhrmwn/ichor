@@ -5,8 +5,14 @@ namespace ichor
 pub service Person {
     /// Whether something may be done.
     fn allow(question: Question) -> Verdict
+    /// The answer to a question of the model.
+    fn choose(_asked: AskArguments) -> Answer { .Nobody }
     /// Something happened.
     fn tell(event: Event)
+    /// What the person wrote while the session worked, for its next step. Commands wait until the end.
+    fn written() -> Vec<str> { [] }
+    /// All that they wrote and nobody has taken, once the task is over.
+    fn left_over() -> LeftOver { LeftOver {} }
 }
 
 /// What needs a yes.
@@ -41,6 +47,9 @@ pub enum Verdict {
     /// Neither: the whole task has to stop.
     Stop
 }
+
+/// What the person says to a question of the model.
+pub enum Answer { Said(str), Nobody, Stopped }
 
 /// What a person can have to wait for.
 @derive(Copy, Eq, Show)
@@ -80,6 +89,11 @@ pub fn Work.words(w: Work) -> str {
 
 /// What a session tells while it works.
 pub enum Event {
+    /// From now on the person can write while the session works, until the task ends.
+    TaskBegins
+    TaskEnds { is_stopped: bool }
+    /// The steps of the task, all of them, whenever one changes.
+    Steps(Vec<Step>)
     /// Something begins that can take minutes.
     Waits(Work)
     /// A moment of that has passed.

@@ -29,6 +29,8 @@ priv const KEYS: str = """
     Up Down                  what you wrote before
     /                        a command, or a skill by its name
     @                        name a file of the project, or any image, to show it at once
+    !                        run a command yourself, and let the model see what it writes
+    Ctrl-V                   show the image that you have copied
     Right or Return          take what is offered, while you wrote nothing
     Shift-Tab                ask first, change files freely, or only plan
     Option-Return            a new line

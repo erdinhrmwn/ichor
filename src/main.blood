@@ -2,7 +2,7 @@
 namespace ichor
 
 /// The same as in `package.blood`: `tools/release.sh` makes sure of that.
-priv const VERSION: str = "0.6.1"
+priv const VERSION: str = "0.7.0"
 
 priv const HELP: str = """
     Ichor, a coding agent for the terminal.
@@ -97,6 +97,7 @@ pub fn main() -> u8 {
             if is_script {
                 provide {
                     Stop.AtCtrlC,
+                    Keys.Nobody,
                     Person.InScript(theme),
                     Model.Live(server.clone()),
                     Helpers.Live(move server),
@@ -106,6 +107,8 @@ pub fn main() -> u8 {
             } else {
                 look_for_update()
                 provide {
+                    Console,
+                    Keys.Live,
                     Stop.AtCtrlC,
                     Person.AtTerminal(theme, folder),
                     Model.Live(server.clone()),
