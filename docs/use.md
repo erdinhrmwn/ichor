@@ -113,6 +113,13 @@ Type `/` to choose one.
 
 A conversation that no longer fits the model is summarized, and the task goes on. If your server says how large the context is, a bar below the input shows how full it is.
 
+## When something goes wrong
+
+- **The connection is lost.** Ichor says so and asks again after 2, 5, 15 and 40 seconds. An answer that broke off begins again from the start, and nothing in the half of it is run.
+- **The terminal is closed.** The command that runs is stopped first, so nothing goes on behind your back.
+- **The computer loses power, or the disk is full.** A file that was being changed is the old one or the new one, never half of it.
+- **Two Ichors work in one project.** What you allow in one also counts in the other, from its next task on.
+
 Ichor saves every conversation after each step, so closing the terminal costs you one step at most. Find it again with `/resume`.
 
 ## Scripts

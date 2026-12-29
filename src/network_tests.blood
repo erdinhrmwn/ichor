@@ -1,0 +1,127 @@
+/// What becomes of an answer when the network fails, tried with curl and a server on this computer. The clock
+/// is one on which waiting takes no time.
+namespace ichor
+
+/// Answers one connection after the other with these bytes, and hangs up.
+priv fn serve(listener: std.os.Fd, answers: Vec<str>) needs { std.sys.Net } fails { std.sys.IoError } {
+    for answer in answers {
+        let peer = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move peer)
+        read_request(peer)?
+        std.sys.Net.send(peer, std.bytes.of_str(answer)) ?? ()
+    }
+}
+
+/// Reads until the end of the body, as curl would tell of a broken connection otherwise.
+priv fn read_request(peer: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    let all = std.bytes.Bytes.new()
+    loop () {
+        let text = std.text.lower(std.text.from_utf8_lossy(all.view_of()))
+        let end = text.find("\r\n\r\n") ?? 0
+        if end > 0 {
+            let from = (text.find("content-length:") ?? text.len()) + "content-length:".len()
+            let line_end = text.find_from("\r\n", std.num.min(from, end)) ?? end
+            let length = std.num.parse_u64(text[std.num.min(from, line_end)..line_end].trim()) ?? 0
+            if all.len() >= end + 4 + length { return }
+        }
+        if std.sys.Net.recv_upto(peer, mut all, 65_536)? == 0 { return }
+        continue()
+    }
+}
+
+/// An answer over HTTP that says to be so long. Nothing is said when that is 0.
+priv fn http(status: str, body: str, length: u64) -> str {
+    let about = if length == 0 { "" } else { "Content-Length: $length\r\n" }
+    "HTTP/1.1 $status\r\nContent-Type: text/event-stream\r\nConnection: close\r\n$about\r\n$body"
+}
+
+/// A stream that says hello.
+priv fn hello() -> str { "${piece_of("{\"content\":\"Hello\"}")}$END\n" }
+
+/// What Ichor makes of a server that gives these answers, and how many seconds it waited in between.
+priv fn asked(answers: [str]) -> (std.Result<str, ModelError>, u64)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Net, std.tasks.Tasks, Person, Stop }
+    fails { std.sys.IoError, SettingError }
+{
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+    defer std.sys.Net.close_quiet(move listener)
+    let server = Server.new("http://127.0.0.1:${std.sys.Net.local_port(listener)?}", "")?
+    scope {
+        let serving = fork { serve(listener, answers.to_vec())? }
+        let got = say_hello(server)
+        let _ = std.tasks.Task.join(move serving)
+        got
+    }
+}
+
+/// Asks a server once.
+priv fn say_hello(server: Server) -> (std.Result<str, ModelError>, u64)
+    needs { std.sys.Process, std.sys.Clock, Person, Stop }
+{
+    let start = std.sys.Clock.now()
+    let messages: Vec<Message> = [Message.new(.User, "Hi")]
+    let answered = try completed(server, Request { model: "m", messages, tools: [] })
+    let words: std.Result<str, ModelError> = match answered {
+        .Ok(reply) => .Ok(reply.message.words())
+        .Err(problem) => .Err(problem.clone())
+    }
+    (words, (std.sys.Clock.now() - start) / 1_000_000_000)
+}
+
+@timeout(ms: 30000)
+test "an answer that the network breaks off is asked for again" {
+    provide {
+        std.sys.SystemProcess,
+        std.sys.Net.Live,
+        std.sys.Clock.Test,
+        std.tasks.PoolTasks,
+        Person.Willing,
+        Stop.Never,
+    } {
+        let half = piece_of("{\"content\":\"Hel\"}")
+        let whole = http("200 OK", hello(), hello().len())
+        let troubles: [str] = [
+            // Hangs up without a word, in the middle of the answer, and at the end of a line.
+            ""
+            http("200 OK", half, 9999)
+            http("200 OK", half, 0)
+            http("503 Service Unavailable", "{\"error\":{\"message\":\"busy\"}}", 0)
+            http("200 OK", "data: {\"error\":{\"message\":\"Overloaded\"}}\n\n", 0)
+        ]
+        for trouble in troubles {
+            let (words, waited) = asked([trouble.clone(), whole.clone()])?
+            assert words == .Ok("Hello") && waited >= 2
+        }
+    }
+}
+
+@timeout(ms: 30000)
+test "nothing is asked twice when the answer was whole, or the server means it" {
+    provide {
+        std.sys.SystemProcess,
+        std.sys.Net.Live,
+        std.sys.Clock.Test,
+        std.tasks.PoolTasks,
+        Person.Willing,
+        Stop.Never,
+    } {
+        // Some servers hang up before the end that they have announced.
+        let (words, waited) = asked([http("200 OK", hello(), 9999)])?
+        assert words == .Ok("Hello") && waited == 0
+        let no = http("401 Unauthorized", "{\"error\":{\"message\":\"wrong key\"}}", 0)
+        assert asked([no])? == (.Err(.Refused { status: 401, why: "wrong key" }), 0)
+    }
+}
+
+@timeout(ms: 60000)
+test "a server that stays away is given up after a minute" {
+    provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.Clock.Test, Person.Willing, Stop.Never } {
+        // Found and let go again, so that nobody listens there.
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        let found = try std.sys.Net.local_port(listener)
+        std.sys.Net.close(move listener)?
+        let port = found?
+        let (words, waited) = say_hello(Server.new("http://127.0.0.1:$port", "")?)
+        assert words is .Err(.Lost(_)) && waited >= 60 && waited < 70
+    }
+}

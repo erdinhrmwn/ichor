@@ -72,11 +72,15 @@ priv layer Person.Stopping: Person {
 pub layer Stop.Never: Stop {
     fn is_asked() -> bool { false }
     fn forget() {}
+    fn hold_end() {}
+    fn let_end() {}
 }
 
 priv layer Stop.Always: Stop {
     fn is_asked() -> bool { true }
     fn forget() {}
+    fn hold_end() {}
+    fn let_end() {}
 }
 
 priv fn calls(name: str, arguments: str) -> Message {
@@ -299,7 +303,7 @@ test "after Ctrl-C nothing more is done" {
 }
 
 test "Ctrl-C is remembered until something new begins" {
-    provide { std.sys.Signals.Test } {
+    provide { std.sys.Signals.Test, std.sys.Process.Test } {
         provide { Stop.AtCtrlC } {
             assert !Stop.is_asked()
             std.sys.Signals.Test.inject(.Int)
@@ -309,6 +313,13 @@ test "Ctrl-C is remembered until something new begins" {
             std.sys.Signals.Test.inject(.Int)
             Stop.forget()
             assert !Stop.is_asked()
+            // Closing the terminal stops a command as well, and nobody can forget that.
+            Stop.hold_end()
+            assert !Stop.is_asked()
+            std.sys.Signals.Test.inject(.Hup)
+            assert Stop.is_asked()
+            Stop.forget()
+            assert Stop.is_asked()
         }
     }
 }

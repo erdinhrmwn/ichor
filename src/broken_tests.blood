@@ -1,0 +1,199 @@
+/// Whatever comes from outside can be broken or made to do harm. These tests make up such input. Each begins
+/// with a few seeds, and `blood test src/broken_tests.blood --seeds 2000` goes on for longer.
+namespace ichor
+
+/// So many inputs are made up for each seed.
+priv const TRIES: u64 = 40
+
+/// Text of these pieces in any order, with letters of all kinds between them.
+priv fn messy(mut t: std.Tape, pieces: [str], most: u64) -> str {
+    let out = ""
+    for _ in 0..t.pick(most) {
+        if t.pick(5) == 0 { out.push(t.utf8(6)) } else { out.push(pieces[t.pick(pieces.len())]) }
+    }
+    out
+}
+
+/// The beginning of a text, up to anywhere.
+priv fn cut_off(mut t: std.Tape, text: str) -> str {
+    text[0..text.floor_char_boundary(t.pick(text.len() + 1))].clone()
+}
+
+test "pages of any kind become text" (seed: u64, mut t: std.Tape) {
+    let pieces = [
+        "<p>", "</p>", "<a href=\"", "../x", "\">", "</a>", "<script>", "</script>", "<!--", "-->", "<main",
+        ">", "<", "/", "&amp;", "&#x1F600;", "&#99999999999;", "&", "<pre>", "\n", " ", "<li>",
+        "<h2 ", "=", "'",
+        "<table>", "<td>", "<img alt=\"", "<title>", "word"
+    ]
+    let from = address_in("https://a.example/b/c")?
+    for _ in 0..TRIES {
+        let _ = text_of_html(messy(mut t, pieces, 60), from)
+    }
+}
+
+test "answers look the same however they are cut into pieces" (seed: u64, mut t: std.Tape) {
+    let pieces = [
+        "**", "*", "_", "`", "```", "\n", "\n\n", "# ", "- ", "1. ", "> ", "|", "|---|", "[", "](",
+        ")", "http://x",
+        "<next>", "</next>", " ", "word", "日本", "👨‍👩‍👧", "\t", "\\", "---", "\r\n"
+    ]
+    for _ in 0..TRIES {
+        let text = messy(mut t, pieces, 30)
+        assert is_same_slowly(text, 1 + t.pick(60))
+    }
+}
+
+test "an answer that is cut off is asked for again, and never taken for a whole one" (
+    seed: u64, mut t: std.Tape
+) {
+    let words = piece_of("{\"content\":\"Hello 日本\"}")
+    let function = r#"{"name":"run","arguments":"{\"command\":\"ls\"}"}"#
+    let call = call_piece("{\"index\":0,\"id\":\"a\",\"function\":$function}")
+    let whole = "$words$call$END\n"
+    let reply = std.json.encode(reply_in(whole)?)
+    for _ in 0..TRIES {
+        match try reply_in_stream(cut_off(mut t, whole)) {
+            .Ok(got) => assert std.json.encode(got) == reply
+            .Err(problem) => assert problem is .Lost(_)
+        }
+    }
+}
+
+test "servers can answer anything" (seed: u64, mut t: std.Tape) {
+    let pieces = [
+        "data: ", "data:", "\n", "\n\n", "{", "}", "[", "]", "\"choices\":", "\"delta\":",
+        "\"content\":", "null", ",",
+        "\"usage\":", "\"prompt_tokens\":", "18446744073709551615", "-1", "1e99", "\"error\":",
+        "\"message\":", "\"x\"",
+        "\"tool_calls\":", "\"index\":", "\"function\":", "\"arguments\":", "\"data\":", "\"id\":",
+        "[DONE]", "200",
+        "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":9}]}}]}", "\"tools\":", "\"end\":", "event: x"
+    ]
+    provide { Person.Willing } {
+        for _ in 0..TRIES {
+            let text = messy(mut t, pieces, 30)
+            let speech = Speech {}
+            for line in text.lines() { speech.hear(line) }
+            speech.stop()
+            assert !speech.is_on
+            let _: Option<Reply> = try reply_in(text)
+            let _: Option<str> = try body_in(text)
+            let _: Option<Vec<Offer>> = try offers_in(text)
+            let _: Option<News> = try std.json.decode<News>(text)
+            let _: Option<HelperLine> = try std.json.decode<HelperLine>(text)
+            let _ = version_in(text)
+            let _ = plans_in(text, true)
+            if (try std.json.Value.parse(text)).ok() is .Some(value) {
+                let _ = outer_tool("a", value)
+                let _ = words_in(value)
+            }
+        }
+    }
+}
+
+test "no count of a server is too large" {
+    let most = std.u64.MAX
+    let cached = "\"prompt_tokens_details\":{\"cached_tokens\":$most}"
+    let told = "{\"prompt_tokens\":$most,\"completion_tokens\":$most,$cached}"
+    let used = std.json.decode<WireUsage>(told)?.usage()
+    let again = used
+    used.add(again)
+    assert used.total() == most && used.counted() > 0
+}
+
+test "skills and addresses can be anything" (seed: u64, mut t: std.Tape) {
+    let pieces = [
+        "---\n", "name: ", "description: ", "a", "- ", ": ", "\n", "  ", "&x ", "*x", "|", ">",
+        "\"", "{", "[",
+        "https://", "http://", "//", "/", "..", "?", "#", "@", ":", "80", "[::1]", "a.example",
+        "%2e", "\\", " "
+    ]
+    let from = address_in("https://a.example/b/c")?
+    for _ in 0..TRIES {
+        let text = messy(mut t, pieces, 20)
+        let _ = skill_from(text, "a", "/a")
+        let _ = target_of(from, text)
+        if (try address_in(text)).ok() is .Some(address) {
+            assert !address.host.contains("/") && !address.host.contains("@")
+        }
+    }
+}
+
+test "no path leads out of the project" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project/a")?
+        std.sys.Fs.make_dir_all("/project-b")?
+        std.sys.Fs.symlink("/project-b", "/project/out")?
+        let pieces = ["/", "..", ".", "a", "out", "//", "/project", "-b", "\\", " ", "\n", "~", "C:"]
+        for _ in 0..TRIES {
+            let path = messy(mut t, pieces, 9)
+            if (try place("/project", path)).ok() is .Some(whole) { assert is_below("/project", whole) }
+        }
+    }
+}
+
+test "keys can be anything, and the cursor stays between two letters" (seed: u64, mut t: std.Tape) {
+    let pieces = [
+        "\x1b", "\x1b[", "\x1b[200~", "\x1b[201~", "\x1bO", "A", "D", "~", ";", "5", "u",
+        "99999999999", "\r", "\x7f",
+        "\x01", "\x17", "é", "👨‍👩‍👧", "word ", "\n", "\t"
+    ]
+    for _ in 0..TRIES {
+        let editor = Editor.new([], "")
+        for key in keys_in(messy(mut t, pieces, 25)) {
+            editor.press(key)
+            assert editor.at <= editor.text.len() && editor.text.is_char_boundary(editor.at)
+        }
+        let _ = editor.drawing(1 + t.pick(30))
+        let _ = mentions_in(editor.text)
+    }
+}
+
+test "whatever a command writes can be shown" (seed: u64, mut t: std.Tape) {
+    let pieces = ["\x1b[31m", "\x1b]0;x\x07", "\r", "\n", "\x00", "日本", "word ", "👨‍👩‍👧"]
+    for _ in 0..TRIES {
+        let (text, width) = (messy(mut t, pieces, 40), 20 + t.pick(80))
+        assert !output_card(Theme.none(), text, "done", width).contains("\x1b")
+        let before = messy(mut t, pieces, 40)
+        let change = Change { path: "/project/a.ts", before: .Some(before), after: text }
+        assert !change_card(Theme.none(), change, "/project", width).contains("\x1b")
+    }
+}
+
+/// Lines of a program, each with a word of its own.
+priv fn some_program(mut t: std.Tape, step: str) -> Vec<str> {
+    let depth: u64 = 0
+    let out: Vec<str> = []
+    for i in 0..3 + t.pick(20) {
+        out.push("${step.repeat(depth)}line$i {")
+        depth = t.pick(depth + 2)
+    }
+    out
+}
+
+test "an edit with other spaces changes the line that is meant, and no other" (seed: u64, mut t: std.Tape) {
+    for _ in 0..TRIES {
+        let ours = ["\t", "  ", "    "][t.pick(3)]
+        let theirs = ["\t", "  ", "    "][t.pick(3)]
+        let lines = some_program(mut t, ours)
+        let first = t.pick(lines.len())
+        let last = first + t.pick(lines.len() - first)
+        let meant = first + t.pick(last - first + 1)
+
+        let old: Vec<str> = []
+        for i in first..=last {
+            let depth = indentation(lines[i]).len() / ours.len()
+            old.push("${theirs.repeat(depth)}${lines[i].trim()}${" ".repeat(t.pick(3))}")
+        }
+        let new = old.clone()
+        new[meant - first] = old[meant - first].replace("line", "changed")
+        let wanted = lines.clone()
+        wanted[meant] = lines[meant].replace("line", "changed")
+
+        let text = std.text.join(lines, "\n")
+        let got = edited(text, std.text.join(old, "\n"), std.text.join(new, "\n"))?.0
+        let trimmed = [ line.trim_end() for line in got.split("\n") ]
+        assert trimmed == wanted
+    }
+}

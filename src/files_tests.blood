@@ -1,0 +1,42 @@
+namespace ichor
+
+test "a file is the old one or the new one, whenever the disk fails or the power goes" (seed: u64) {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/project")?
+        let (old, new) = ("old line\n".repeat(700), "a new line\n".repeat(2000))
+        std.sys.write_text("/project/a.txt", old)?
+        for fails_at in 0..8 {
+            // Without room for more, or at one of the steps that writing takes.
+            let space = if seed % 2 == 0 { 0 } else { 9_000 }
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: fails_at, space, short_write_at: seed })
+            let change = Change { path: "/project/a.txt", before: .Some(old.clone()), after: new.clone() }
+            let made = try make_change(change)
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+            std.sim.Disk.crash(seed * 8 + fails_at)
+
+            let now = std.sys.Fs.read_text("/project/a.txt")?
+            assert now == old || now == new
+            // What was told to be done is there after the crash as well.
+            if made.is_ok() { assert now == new }
+            std.sys.write_text("/project/a.txt", old)?
+        }
+    }
+}
+
+test "a new file can be read by others, and an old one keeps its rights" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        let folder = "/tmp/ichor-test-${std.sys.Process.pid()}"
+        std.sys.Fs.make_dir_all(folder)?
+        defer std.sys.Fs.remove_tree(folder) ?? ()
+        let script = "$folder/a.sh"
+        let run_by_all: u32 = 493
+        let made = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(script), .CreateNew, run_by_all)?
+        std.sys.Fs.close(move made)?
+        make_change(Change { path: script.clone(), before: .Some(""), after: "ls\n" })?
+        make_change(Change { path: "$folder/b.txt", before: .None, after: "b" })?
+        assert std.sys.Fs.stat(script)?.mode.to_u32() % 512 == run_by_all
+        let read_by_all: u32 = 420
+        assert std.sys.Fs.stat("$folder/b.txt")?.mode.to_u32() % 512 == read_by_all
+    }
+}

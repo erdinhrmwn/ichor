@@ -12,11 +12,8 @@ priv fn mentions_in(text: str) -> Vec<str> {
         let start = if is_quoted { from + 1 } else { from }
         let end = start
         while end < text.len() && !ends_mention(text.byte(end), is_quoted) { end += 1 }
+        while !is_quoted && end > start && ends_sentence(text.byte(end - 1)) { end -= 1 }
         let path = text[start..end].clone()
-        // What ends a sentence does not belong to the path.
-        while !is_quoted && !path.is_empty() && ".,;:!?)".contains(path[path.len() - 1..]) {
-            path = path[0..path.floor_char_boundary(path.len() - 1)].clone()
-        }
         if !path.is_empty() && !out.contains(path) { out.push(path) }
     }
     out
@@ -29,6 +26,14 @@ priv fn begins_mention(text: str, at: u64) -> bool {
 
 priv fn ends_mention(byte: u8, is_quoted: bool) -> bool {
     if is_quoted { byte == '"' } else { std.text.is_ascii_space(byte) }
+}
+
+/// What ends a sentence does not belong to the path before it.
+priv fn ends_sentence(byte: u8) -> bool {
+    match byte {
+        '.' | ',' | ';' | ':' | '!' | '?' | ')' => true
+        _ => false
+    }
 }
 
 /// A path as it is written into a text.

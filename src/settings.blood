@@ -38,15 +38,18 @@ priv fn change_settings(theme: Theme) needs { std.sys.Fs, std.sys.Env, std.sys.S
             if has_sandbox() { say(noted(theme, "sandbox", sandbox)) }
             return
         }
-        match number {
-            0 => now.shows_thoughts = !now.shows_thoughts
-            1 => now.looks_for_updates = !now.looks_for_updates
-            _ => now.uses_sandbox = !now.uses_sandbox
-        }
         let file = settings_file()
         try {
-            std.sys.Fs.make_dir_all(folder_of(file) ?? ".")?
-            std.sys.write_text(file, std.json.encode_pretty(now))?
+            alone_with<(), std.sys.IoError>(file) {
+                // Not what it was when the person began to look at it.
+                let latest = settings()
+                match number {
+                    0 => latest.shows_thoughts = !now.shows_thoughts
+                    1 => latest.looks_for_updates = !now.looks_for_updates
+                    _ => latest.uses_sandbox = !now.uses_sandbox
+                }
+                std.sys.write_text(file, std.json.encode_pretty(latest))?
+            }?
         } catch {
             std.sys.IoError { kind, .. } => {
                 let _ = complain("cannot remember this in $file: $kind")

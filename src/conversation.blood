@@ -118,6 +118,7 @@ priv fn do_task(mut session: Session, task: str, beside: str, mut desk: Desk) ->
         std.sys.Clock,
     }
 {
+    session.project.refresh()
     start_servers(mut session, mut desk)
     let named = session.read_mentions(task)
     session.begin(task)
@@ -154,7 +155,7 @@ priv fn do_task(mut session: Session, task: str, beside: str, mut desk: Desk) ->
         }
         .Ok(.Some(.OutOfTurns)) => complain("stopped after ${session.limits.turns} turns")
         .Ok(.Some(.OutOfTokens)) => complain(
-            "stopped: this session has used ${short_number(session.used.total())} tokens, which is its limit",
+            "stopped: this session has used its limit of ${short_number(session.limits.tokens)} tokens",
         )
         .Ok(.None) => 0
     }
@@ -162,7 +163,7 @@ priv fn do_task(mut session: Session, task: str, beside: str, mut desk: Desk) ->
 
 /// Whether the person wants to go on beyond the limit.
 priv fn may_go_on(session: Session) -> bool needs { Person } {
-    let question = Question.GoOn { used: session.used.total(), more: TOKENS_AT_ONCE }
+    let question = Question.GoOn { used: session.used.counted(), more: TOKENS_AT_ONCE }
     Person.allow(question) == .Yes
 }
 
@@ -181,8 +182,7 @@ priv fn start_servers(mut session: Session, mut desk: Desk)
             match Person.allow(.StartServer { name: plan.name.clone(), line: plan.line() }) {
                 .Yes | .YesFromNowOn => {}
                 .YesInProject => {
-                    session.project.servers.push(line)
-                    session.project.save() ?? ()
+                    session.project.keep() { mut p => p.servers.push(line.clone()) }
                 }
                 .No | .NoInProject | .Stop => continue
             }
@@ -251,7 +251,10 @@ priv fn do_command(command: Command, mut session: Session, mut desk: Desk)
             say("\n${facts(theme, desk, session)}")
             say(noted(theme, "mode", session.mode.words()))
             say(noted(theme, "context", fullness(session)))
-            say(noted(theme, "tokens", "${session.used.total()} of ${session.limits.tokens} in this session"))
+            say(noted(theme, "tokens", about_tokens(session.used)))
+            let (counted, most) = (session.used.counted(), session.limits.tokens)
+            let so_far = "now at ${short_number(counted)}"
+            say(noted(theme, "limit", "asks you after ${short_number(most)}, $so_far"))
         }
         .Settings => {
             let before = settings().uses_sandbox
@@ -282,7 +285,7 @@ priv fn status_of(desk: Desk, session: Session) -> str needs { Jobs, std.sys.Env
     if session.room() > 0 { parts.push("context ${gauge(session.in_context(), session.room())}") }
     let running = Jobs.running().len()
     if running > 0 { parts.push("$running running") }
-    if session.used.total() > 0 { parts.push("${short_number(session.used.total())} tokens") }
+    if session.used.total() > 0 { parts.push(about_tokens(session.used)) }
     parts.push("/ commands  @ files")
     // Last, as it can be long, and what does not fit is cut off.
     parts.push(short_path(desk.folder))
@@ -300,6 +303,12 @@ priv fn short_number(number: u64) -> str {
     if number < 1000 { return "$number" }
     if number < 1_000_000 { return "${number / 1000}.${number % 1000 / 100}k" }
     "${number / 1_000_000}.${number % 1_000_000 / 100_000}M"
+}
+
+/// Such as `3.2M tokens (3.0M cached)`.
+priv fn about_tokens(used: Usage) -> str {
+    let cached = if used.cached_tokens == 0 { "" } else { " (${short_number(used.cached_tokens)} cached)" }
+    "${short_number(used.total())} tokens$cached"
 }
 
 /// How much of what the model can take is used.

@@ -32,6 +32,20 @@ test "words that come in pieces are put together" {
     assert reply_in(body.replace("\n", "\r\n"))?.message.words() == "Hello"
 }
 
+test "tokens that the server still had count for a tenth" {
+    let details = "\"prompt_tokens_details\":{\"cached_tokens\":900}"
+    let counts = "\"prompt_tokens\":1000,\"completion_tokens\":10,$details"
+    let usage = "data: {\"choices\":[],\"usage\":{$counts}}\n\n"
+    let used = reply_in("${piece_of("{\"content\":\"a\"}")}$usage$END")?.usage
+    assert used.total() == 1010 && used.counted() == 200
+    assert about_tokens(used) == "1.0k tokens (900 cached)"
+    let hit = std.json.decode<WireUsage>("{\"prompt_tokens\":50,\"prompt_cache_hit_tokens\":40}")?
+    assert hit.usage().cached_tokens == 40
+    // Some tell nothing about it, or nothing at all.
+    let bare = std.json.decode<WireUsage>("{\"prompt_tokens\":5,\"prompt_tokens_details\":null}")?
+    assert bare.usage().counted() == 5
+}
+
 test "calls that come in pieces are put together, also two at once" {
     let first = r#"{"index":0,"id":"a","type":"function","function":{"name":"run","arguments":""}}"#
     let second = r#"{"index":1,"id":"b","function":{"name":"read_file","arguments":"{\"pa"}}"#
@@ -54,7 +68,11 @@ test "calls without numbers are told apart by their ids" {
 
 test "an answer that breaks off or fails on the way is refused" {
     let half = call_piece(r#"{"index":0,"id":"a","function":{"name":"run","arguments":"{}"}}"#)
-    assert (try reply_in(half)).err() is .Some(.Garbled(_))
+    assert (try reply_in(half)).err() is .Some(.Lost(_))
+    // Also in the middle of a line.
+    assert (try reply_in(half[0..half.len() - 9])).err() is .Some(.Lost(_))
     let failed = "${half}data: {\"error\":{\"message\":\"too busy\"}}\n\n"
-    assert (try reply_in(failed)).err() == .Some(.Garbled("too busy"))
+    assert (try reply_in(failed)).err() == .Some(.Lost("too busy"))
+    let refused = "${half}data: {\"error\":{\"message\":\"not allowed\"}}\n\n"
+    assert (try reply_in(refused)).err() == .Some(.Garbled("not allowed"))
 }

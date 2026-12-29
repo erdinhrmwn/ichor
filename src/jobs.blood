@@ -248,6 +248,7 @@ priv fn keep_running(
     let lost: u64 = 0
     let is_writing = true
     let end = ""
+    let goodbye: Option<News> = .None
     loop () {
         let is_last = !is_open.load(.SeqCst)
         if is_writing {
@@ -283,15 +284,21 @@ priv fn keep_running(
             let words = std.text.from_utf8_lossy(written.view_of())
             let is_short = words.len() <= SHOWN_START + SHOWN_END
             let output = "$before${if is_short { words } else { middle_out(words) }}"
-            if order == STOP && end.is_empty() { end = "stopped" }
-            answer_with(News { output, end: end.clone() })
+            if order == STOP && end.is_empty() {
+                end = "stopped"
+                goodbye = .Some(News { output, end: end.clone() })
+            } else {
+                answer_with(News { output, end: end.clone() })
+            }
             written.clear()
             lost = 0
         }
-        if is_last { break }
+        if is_last || goodbye.is_some() { break }
         continue()
     }
     std.sys.IoChild.abort(move child)
+    // Only now, as the next command may need what this one has held, such as a port.
+    if goodbye is .Some(news) { answer_with(news) }
 }
 
 priv fn answer_with(news: News) needs { std.sys.Stdio } { say("${std.json.encode(news)}\n") }

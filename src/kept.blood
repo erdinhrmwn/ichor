@@ -1,0 +1,13 @@
+/// Files of Ichor's own. Several can run at once, and all of them write to the same ones.
+namespace ichor
+
+/// Reads and writes a file while no other Ichor does. Where files cannot be locked, it goes without that.
+priv fn alone_with<R, E>(file: str, work: () -> R from { work } fails E) -> R
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, E }
+{
+    std.sys.Fs.make_dir_all(folder_of(file) ?? ".")?
+    let lock = std.sys.Fs.lock_path(file) catch { std.sys.IoError { .. } => return work()? }
+    defer std.sys.Fs.Lock.release(move lock)
+    work()?
+}

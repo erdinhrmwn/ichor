@@ -10,23 +10,74 @@ pub service Stop {
     fn is_asked() -> bool
     /// Something new begins, which nobody wants to stop yet.
     fn forget()
+    /// A command runs, which would go on by itself. When the terminal is closed or the program has to end,
+    /// that waits for `let_end`.
+    fn hold_end()
+    /// Nothing is left running. Ends the program if that was wanted in the meantime.
+    fn let_end()
 }
 
 /// Listens for Ctrl-C, which no longer ends the program from now on.
-pub layer Stop.AtCtrlC: Stop needs { std.sys.Signals } fails { std.sys.IoError } {
+pub layer Stop.AtCtrlC: Stop needs { std.sys.Signals, std.sys.Process } fails { std.sys.IoError } {
     let watcher: std.sync.Mutex<std.sys.SignalWatcher> = listen()?
     let asked: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let ends: std.sync.Mutex<Ends> = std.sync.Mutex.new(Ends { watchers: Vec.new_linear() })
+    let is_ending: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     defer stop_listening(move watcher)
+    defer forget_ends(move ends)
 
     fn is_asked() -> bool {
         if has_heard(watcher) { asked.store(true, .SeqCst) }
-        asked.load(.SeqCst)
+        if is_end_wanted(ends) { is_ending.store(true, .SeqCst) }
+        asked.load(.SeqCst) || is_ending.load(.SeqCst)
+    }
+    fn hold_end() { listen_for_end(ends) }
+    fn let_end() {
+        if is_end_wanted(ends) { is_ending.store(true, .SeqCst) }
+        std.sync.Mutex.with(ends) { mut e => close_all(mut e) }
+        // Nobody listens for it any more, so this one does end the program.
+        if is_ending.load(.SeqCst) { std.sys.Process.kill(own_number(), std.os.SIGTERM) ?? () }
     }
     fn forget() {
         let _ = has_heard(watcher)
         asked.store(false, .SeqCst)
     }
 }
+
+/// Listens for what ends the program, but only while a command runs.
+priv linear struct Ends { watchers: Vec<std.sys.SignalWatcher> }
+
+/// Not every system has these signals. Then the program ends as it always did.
+priv fn listen_for_end(ends: std.sync.Mutex<Ends>) needs { std.sys.Signals } {
+    let signals: Vec<std.sys.Signal> = [.Hup, .Term]
+    let watcher = std.sys.Signals.open(signals) catch { std.sys.IoError { .. } => return }
+    std.sync.Mutex.with(ends) { mut e => e.watchers.push_linear(move watcher) }
+}
+
+priv fn is_end_wanted(ends: std.sync.Mutex<Ends>) -> bool needs { std.sys.Signals } {
+    std.sync.Mutex.with(ends) { mut e =>
+        let is_wanted = false
+        for i in 0..e.watchers.len_linear() {
+            if (std.sys.Signals.try_recv(e.watchers[i]) ?? .None).is_some() { is_wanted = true }
+        }
+        is_wanted
+    }
+}
+
+priv fn close_all(mut ends: Ends) needs { std.sys.Signals } {
+    loop () {
+        let one = ends.watchers.pop_linear() catch { NotFound => return }
+        std.sys.Signals.close(move one) ?? ()
+        continue()
+    }
+}
+
+priv fn forget_ends(move ends: std.sync.Mutex<Ends>) needs { std.sys.Signals } {
+    let Ends { watchers } = std.sync.Mutex.into_inner(move ends)
+    watchers.drain_with { move one => std.sys.Signals.close(move one) ?? () }
+}
+
+priv fn own_number() -> u64 needs { std.sys.Process } { std.sys.Process.pid().to_u64() }
 
 priv fn listen() -> std.sync.Mutex<std.sys.SignalWatcher>
     needs { std.sys.Signals }

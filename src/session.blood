@@ -26,7 +26,7 @@ priv const TOKENS_AT_ONCE: u64 = 2_000_000
 pub struct Limits {
     /// Answers of the model for one task.
     pub turns: u64 = 60
-    /// Tokens, read and written, in all of the session.
+    /// Tokens, read and written, in all of the session. What the server still had counts for a tenth.
     pub tokens: u64 = TOKENS_AT_ONCE
 }
 
@@ -327,7 +327,7 @@ pub fn Session.use_model(mut s: Session, model: Offer) {
 }
 
 /// Lets it use as many tokens again as it could from the beginning.
-pub fn Session.extend(mut s: Session) { s.limits.tokens = s.used.total() + TOKENS_AT_ONCE }
+pub fn Session.extend(mut s: Session) { s.limits.tokens = s.used.counted() + TOKENS_AT_ONCE }
 
 /// Takes on a task. `step` works on it. What was said before is still known.
 pub fn Session.begin(mut s: Session, task: str) {
@@ -400,7 +400,7 @@ pub fn Session.step(mut s: Session) -> Option<Ending>
     fails { ModelError }
 {
     if s.turns >= s.limits.turns { return .Some(.OutOfTurns) }
-    if s.used.total() >= s.limits.tokens { return .Some(.OutOfTokens) }
+    if s.used.counted() >= s.limits.tokens { return .Some(.OutOfTokens) }
     if s.is_crowded() { return s.make_room()? }
 
     let answered = s.ask(s.messages, true)
@@ -588,8 +588,7 @@ priv fn Session.use_outer(mut s: Session, tool: OuterTool, arguments: str) -> st
             .Stop => s.stop()?
             .YesFromNowOn => s.may_start.insert(what)
             .YesInProject => {
-                s.project.tools.push(what)
-                s.project.save() ?? ()
+                s.project.keep() { mut p => p.tools.push(what.clone()) }
             }
             .Yes => {}
         }
@@ -630,7 +629,11 @@ priv fn Session.use_tool(mut s: Session, tool: Tool, arguments: str) -> str
             Person.tell(.Uses { tool, about: "${given.pattern} in ${given.folder}" })
             search(s.folder, given)?
         }
-        .EditFile => s.change(plan_edit(s.folder, given_in<EditArguments>(arguments)?)?)?
+        .EditFile => {
+            let (change, is_exact) = plan_edit(s.folder, given_in<EditArguments>(arguments)?)?
+            let done = s.change(change)?
+            if is_exact { done } else { "$done. $NOT_EXACT" }
+        }
         .WriteFile => s.change(plan_write(s.folder, given_in<WriteArguments>(arguments)?)?)?
         .Run => s.start(given_in<RunArguments>(arguments)?)?
         .ReadPage => s.visit(given_in<PageArguments>(arguments)?)?
@@ -691,8 +694,7 @@ priv fn Session.start(mut s: Session, given: RunArguments) -> str
             .Stop => s.stop()?
             .YesFromNowOn => s.may_start.insert(what)
             .YesInProject => {
-                s.project.allow_command(given.command, fence)
-                s.project.save() ?? ()
+                s.project.keep() { mut p => p.allow_command(given.command, fence) }
             }
             .Yes => {}
         }
@@ -722,8 +724,7 @@ priv fn Session.visit(mut s: Session, given: PageArguments) -> str
             .Stop => s.stop()?
             .YesFromNowOn => s.may_visit.insert(host)
             .YesInProject => {
-                s.project.hosts.push(host)
-                s.project.save() ?? ()
+                s.project.keep() { mut p => p.hosts.push(host.clone()) }
             }
             .Yes => {}
         }
@@ -772,11 +773,14 @@ priv fn Session.check(mut s: Session, words: str) -> Option<Ending>
         match Person.allow(.Checks { commands: open.clone(), fence }) {
             .Stop => return .Some(.Stopped)
             .Yes | .YesFromNowOn => once = open.clone()
-            .YesInProject => for one in open { s.project.allow_check(one, fence) }
-            .NoInProject => for one in open { s.project.no_checks.push(one.clone()) }
+            .YesInProject => for one in open {
+                s.project.keep() { mut p => p.allow_check(one, fence) }
+            }
+            .NoInProject => for one in open {
+                s.project.keep() { mut p => p.no_checks.push(one.clone()) }
+            }
             .No => {}
         }
-        s.project.save() ?? ()
     }
 
     let failures = ""

@@ -137,6 +137,7 @@ Try a small task first, in a project that you have committed. Then `/diff` shows
 | `there is no key for ...` | Run `ichor setup`, and enter the key of this server |
 | `has to begin with https://` | Use `https`, or a server on this computer |
 | `the server said no (401)` | The key is wrong, or belongs to another server |
+| `the connection to the server was lost` | Ichor has tried for a minute. Check your connection, then write `go on` |
 | `the server cannot be reached` | Check the address and your connection. The rest of the line says what happened |
 | `start it in the folder of a project` | Ichor does not work in your home folder or in `/` |
 

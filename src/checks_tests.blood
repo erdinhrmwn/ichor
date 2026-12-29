@@ -27,9 +27,8 @@ test "a project remembers what is allowed in it, and only there" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("HOME", "/home")
         let project = project_of("/a/b")
-        project.commands.push("make docs")
-        project.checks.push("bun run test")
-        project.save()?
+        project.keep() { mut p => p.commands.push("make docs") }
+        project.keep() { mut p => p.checks.push("bun run test") }
 
         let known = project_of("/a/b")
         assert known.allows("make docs", .Sandbox) && !known.allows("make docs all", .Sandbox)
@@ -47,6 +46,49 @@ test "a project remembers what is allowed in it, and only there" {
         known.allow_check("bun run test", .Open)
         assert known.allows("make docs", .Open) && known.checks_in(.Open) == ["bun run test"]
         assert !project_of("/a-b").allows("make docs", .Sandbox)
+    }
+}
+
+test "two at once in a project keep what the other one was allowed, or no longer" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home")
+        let one = project_of("/a")
+        let other = project_of("/a")
+        one.keep() { mut p => p.allow_command("make", .Open) }
+        other.keep() { mut p => p.hosts.push("a.example") }
+        assert other.allows("make", .Open) && project_of("/a").hosts == ["a.example"]
+
+        other.keep() { mut p => p.take_back("make") }
+        one.keep() { mut p => p.tools.push("docs/search") }
+        assert !one.allows("make", .Open) && !project_of("/a").allows("make", .Open)
+        other.refresh()
+        assert other.tools == ["docs/search"]
+    }
+}
+
+/// Remembers so many servers, one after the other.
+priv fn allow_hosts(folder: str, name: str, count: u64) needs { std.sys.Fs, std.sys.Env } {
+    let project = project_of(folder)
+    for i in 0..count {
+        project.keep() { mut p => p.hosts.push("$name$i") }
+    }
+}
+
+test "nothing is lost when several remember something at the same moment" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks, std.sys.Env.Test } {
+        let home = "${std.sys.Fs.resolve(".")?}/.ichor-test-kept-${std.sys.Process.pid()}"
+        std.sys.Fs.make_dir_all(home)?
+        defer std.sys.Fs.remove_tree(home) ?? ()
+        std.sys.Env.Test.set("HOME", home)
+        std.sys.Env.Test.set("USERPROFILE", home)
+        scope {
+            let one = fork { allow_hosts("/a", "one", 15) }
+            let two = fork { allow_hosts("/a", "two", 15) }
+            allow_hosts("/a", "three", 15)
+            std.tasks.Task.join_ok(move one)
+            std.tasks.Task.join_ok(move two)
+        }
+        assert project_of("/a").hosts.len() == 45
     }
 }
 

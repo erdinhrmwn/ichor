@@ -33,6 +33,6 @@ test "a file keeps the line ends of Windows" {
         std.sys.Fs.make_dir_all("/project")?
         std.sys.write_text("/project/a.txt", "one\r\ntwo\r\nthree\r\n")?
         let given = EditArguments { path: "a.txt", old: "one\ntwo", replacement: "1\n2" }
-        assert plan_edit("/project", given)?.after == "1\r\n2\r\nthree\r\n"
+        assert plan_edit("/project", given)?.0.after == "1\r\n2\r\nthree\r\n"
     }
 }

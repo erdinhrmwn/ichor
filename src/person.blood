@@ -58,6 +58,8 @@ pub enum Work {
     Starting
     /// The server is busy, and is asked again soon.
     Busy
+    /// The connection was lost, and is tried again soon.
+    Reconnecting
     AskingForModels
 }
 
@@ -71,6 +73,7 @@ pub fn Work.words(w: Work) -> str {
         .Helping => "agents look around"
         .Starting => "starting the servers for tools"
         .Busy => "the server is busy, asking again soon"
+        .Reconnecting => "trying the connection again soon"
         .AskingForModels => "asking for the models"
     }
 }
@@ -92,6 +95,8 @@ pub enum Event {
     Ends
     /// The conversation got too long for the model, and is summed up.
     SumsUp
+    /// The connection was lost, and the answer begins again from the start after some seconds.
+    AsksAgain { why: str, seconds: u64 }
     /// It uses a tool.
     Uses { tool: Tool, about: str }
     /// A command has ended, after so many tenths of a second.

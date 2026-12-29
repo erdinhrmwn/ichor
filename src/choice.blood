@@ -76,13 +76,14 @@ priv fn choices() -> Choices needs { std.sys.Fs, std.sys.Env } {
 }
 
 priv fn remember(place: str, model: Offer) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
-    let all = choices()
-    all.models.insert(place.clone(), model.name.clone())
-    all.rooms.insert(model.name.clone(), model.room)
     let file = choices_file()
     try {
-        std.sys.Fs.make_dir_all(folder_of(file) ?? ".")?
-        std.sys.write_text(file, std.json.encode_pretty(all))?
+        alone_with<(), std.sys.IoError>(file) {
+            let all = choices()
+            all.models.insert(place.clone(), model.name.clone())
+            all.rooms.insert(model.name.clone(), model.room)
+            std.sys.write_text(file, std.json.encode_pretty(all))?
+        }?
     } catch {
         std.sys.IoError { kind, .. } => {
             let _ = complain("cannot remember the model in $file: $kind")

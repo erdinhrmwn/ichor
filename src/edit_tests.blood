@@ -1,0 +1,50 @@
+namespace ichor
+
+/// A file after an edit, and whether the old text was in it exactly.
+priv fn edited(text: str, old: str, new: str) -> (str, bool) fails { ToolError, std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project")?
+        std.sys.write_text("/project/a.txt", text)?
+        let given = EditArguments { path: "a.txt", old: old.clone(), replacement: new.clone() }
+        let (change, is_exact) = plan_edit("/project", given)?
+        (change.after, is_exact)
+    }
+}
+
+/// Why an edit is refused, or nothing.
+priv fn why_not(text: str, old: str, new: str) -> str {
+    let _ = edited(text, old, new) catch {
+        ToolError { why } => return why
+        std.sys.IoError { .. } => return "no disk"
+    }
+    ""
+}
+
+test "an edit is found although spaces at the ends of lines or quotes differ" {
+    assert edited("a\nb\nc\n", "b", "x")? == ("a\nx\nc\n", true)
+    assert edited("one  \ntwo\t\nend\n", "one\ntwo\n", "1\n2\n")? == ("1\n2\nend\n", false)
+    assert edited("say “hi”\n", "say \"hi\"", "say no")? == ("say no\n", false)
+}
+
+test "an edit takes over the indentation of the file" {
+    let tabs = "fn a() {\n\tif x {\n\t\tb()\n\t}\n}\n"
+    let old = "    if x {\n        b()\n    }"
+    let new = "    if y {\n        c()\n\n        d()\n    }"
+    assert edited(tabs, old, new)? == ("fn a() {\n\tif y {\n\t\tc()\n\n\t\td()\n\t}\n}\n", false)
+
+    // The model left out what all lines have in front, and goes one step deeper than before.
+    let spaces = "class A:\n    def b():\n        pass\n"
+    let deeper = "def b():\n    if x:\n        pass"
+    assert edited(spaces, "def b():\n    pass", deeper)?.0
+        == "class A:\n    def b():\n        if x:\n            pass\n"
+    assert edited("  a\r\n  b\r\nc", "a\nb", "a\nx")?.0 == "  a\r\n  x\r\nc"
+    assert edited("a\n  b\n  c\nd\n", "b\nc", "")?.0 == "a\nd\n"
+}
+
+test "an edit that is not clear is refused, with a hint" {
+    assert why_not("  a\n    b\n  a\n    b\n", "a\n b", "x").contains("Its first line is at 1, 3")
+    assert why_not("a\nb\n", "c", "x").starts_with("old is not in the file. Read it again")
+    assert why_not("a\na\n", "a", "x").contains("2 times")
+    // Tabs in the file, and nobody knows how many a step of the model is.
+    assert why_not("\ta\n", "    a", "    a\n        b").contains("not in the file")
+}

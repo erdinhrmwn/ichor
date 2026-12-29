@@ -94,6 +94,11 @@ pub fn Voice.tell(mut v: Voice, theme: Theme, event: Event)
             }
         }
         .SumsUp => say(noted(theme, "compact", "it got long, so it is summed up"))
+        .AsksAgain { why, seconds } => {
+            v.end_thoughts(theme)
+            v.clear()
+            say(noted_loud(theme, "lost", "$why. Asking again in $seconds s"))
+        }
         .Uses { tool, about } => say(noted(theme, short_name(tool), about))
         .Ran { output, end, tenths } => {
             say(output_card(theme, output, "$end${short_time(tenths)}", screen_width()))

@@ -24,6 +24,10 @@ priv fn is_same_slowly(text: str, width: u64) -> bool {
 /// Without any look.
 priv fn bare(text: str, width: u64) -> str { painted(Theme.none(), text, width) }
 
+test "a line of nothing but a bar is no trouble" {
+    assert bare("a\n\n|\n|---|\n\nb", 80).contains("b")
+}
+
 test "marks between words become looks, and marks without a partner stay" {
     let out = painted(marked(), "**Ada:** `rubra` dan *miring*", 80)
     assert out == "\x1b[0m\x1b[BmAda:\x1b[0m \x1b[0m\x1b[Cmrubra\x1b[0m dan \x1b[0m\x1b[Immiring\x1b[0m"

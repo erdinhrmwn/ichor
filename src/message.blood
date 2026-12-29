@@ -43,6 +43,28 @@ pub struct FunctionCall {
 pub struct Usage {
     pub prompt_tokens: u64 = 0
     pub completion_tokens: u64 = 0
+    /// Those of the read ones that the server still had from the last request.
+    pub cached_tokens: u64 = 0
+}
+
+/// The same as servers tell it. They have two ways to tell what they still had.
+@derive(std.Json)
+pub struct WireUsage {
+    priv prompt_tokens: Option<u64>
+    priv completion_tokens: Option<u64>
+    priv prompt_tokens_details: Option<std.json.Value>
+    priv prompt_cache_hit_tokens: Option<std.json.Value>
+}
+
+pub fn WireUsage.usage(w: WireUsage) -> Usage {
+    let cached: u64 = 0
+    if w.prompt_cache_hit_tokens is .Some(count) { cached = count.as_u64() ?? 0 }
+    if w.prompt_tokens_details is .Some(details) {
+        if details.get_view("cached_tokens") is .Some(count) { cached = count.as_u64() ?? cached }
+    }
+    let read = w.prompt_tokens ?? 0
+    let cached_tokens = std.num.min(cached, read)
+    Usage { prompt_tokens: read, completion_tokens: w.completion_tokens ?? 0, cached_tokens }
 }
 
 /// What a model answers to a request.
@@ -83,10 +105,21 @@ pub fn Message.add_words(mut m: Message, words: str) { m.content = .Some("${m.wo
 pub fn Message.calls(m: Message) -> Vec<ToolCall> { m.tool_calls.clone() ?? [] }
 
 /// All tokens together.
-pub fn Usage.total(u: Usage) -> u64 { u.prompt_tokens + u.completion_tokens }
+pub fn Usage.total(u: Usage) -> u64 { u.prompt_tokens.saturating_add(u.completion_tokens) }
+
+/// How many of what is cached weigh as much as one token. That is about what servers ask for them.
+priv const CACHED_PER_TOKEN: u64 = 10
+
+/// The tokens that count for the limits.
+pub fn Usage.counted(u: Usage) -> u64 {
+    let cached = std.num.min(u.cached_tokens, u.prompt_tokens)
+    u.total() - cached + cached / CACHED_PER_TOKEN
+}
 
 /// Adds what another request took.
 pub fn Usage.add(mut u: Usage, other: Usage) {
-    u.prompt_tokens += other.prompt_tokens
-    u.completion_tokens += other.completion_tokens
+    // Servers can tell anything.
+    u.prompt_tokens = u.prompt_tokens.saturating_add(other.prompt_tokens)
+    u.completion_tokens = u.completion_tokens.saturating_add(other.completion_tokens)
+    u.cached_tokens = u.cached_tokens.saturating_add(other.cached_tokens)
 }

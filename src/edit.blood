@@ -1,0 +1,137 @@
+/// Edits: a piece of a file and what stands in its place. Models do not always copy the piece exactly.
+namespace ichor
+
+@derive(std.Json)
+priv struct EditArguments {
+    path: str
+    old: str
+    @std.Json(rename: "new")
+    replacement: str
+    all: bool = false
+}
+
+/// What the model gets to know when the piece was not exactly in the file.
+priv const NOT_EXACT: str = """
+    Your old text was not exactly in the file: the lines were found although their spaces or quotes differ.
+    Read them again before you change them once more.
+    """
+
+/// Works out what an edit would do, and whether the old text was in the file exactly as it was given.
+priv fn plan_edit(folder: str, given: EditArguments) -> (Change, bool)
+    needs { std.sys.Fs }
+    fails { ToolError }
+{
+    let path = place_to_change(folder, given.path)?
+    if given.old.is_empty() { fail ToolError { why: "old is empty: use write_file for a new file" } }
+    if given.old == given.replacement { fail ToolError { why: "old and new are the same" } }
+    let before = text_of(path)?
+
+    // Other line ends, quotes and spaces at the ends of lines are found too. The file keeps its line ends.
+    let (source, old) = (std.bytes.of_str(before), std.bytes.of_str(given.old))
+    let found = diff.edit_matches(source, old)
+    let times = found.spans.len()
+    if times > 1 && !given.all {
+        fail ToolError { why: "old is there $times times. Add lines around it, or set all to true" }
+    }
+    let after = if times > 0 {
+        let bytes = diff.edit_apply(source, old, std.bytes.of_str(given.replacement), given.all)
+        bytes.to_str() catch { std.Malformed { .. } => fail ToolError { why: "the file would be no text" } }
+    } else if with_its_indentation(before, given.old, given.replacement) is .Some(text) {
+        text
+    } else {
+        fail ToolError { why: not_there(before, given.old) }
+    }
+    if after == before { fail ToolError { why: "nothing would change" } }
+    (Change { path, before: .Some(before), after }, found.tier == .Exact)
+}
+
+/// Says that the old text is not there, and where it may have been meant.
+priv fn not_there(text: str, old: str) -> str {
+    let start = old.trim().lines().get_cloned(0) ?? ""
+    let places: Vec<str> = []
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        if places.len() < MOST_PLACES && lines[i].trim() == start.trim() { places.push("${i + 1}") }
+    }
+    let hint = if places.is_empty() { "" } else { ". Its first line is at ${std.text.join(places, ", ")}" }
+    "old is not in the file$hint. Read it again: it has to match exactly"
+}
+
+priv const MOST_PLACES: u64 = 5
+
+/// The text after an edit whose lines are indented in another way than those of the file. Nothing when they
+/// are at no place or at several, or when it is not clear how the new lines have to be indented.
+priv fn with_its_indentation(text: str, old: str, new: str) -> Option<str> {
+    let lines = text.split("\n")
+    let wanted = without_last_break(old).split("\n")
+    let place = only_place(lines, wanted) ?? return .None
+
+    // How the indentation of the model is written in the file.
+    let pairs: Map<str, str> = Map.new()
+    for i in 0..wanted.len() {
+        if wanted[i].trim().is_empty() { continue }
+        let (theirs, ours) = (indentation(wanted[i]), indentation(lines[place + i]))
+        if pairs.lookup(theirs) is .Some(known) {
+            if known != ours { return .None }
+        }
+        pairs.insert(theirs, ours)
+    }
+
+    let end = if lines[place].ends_with("\r") { "\r" } else { "" }
+    let out = lines.slice(0, place)
+    let written = without_last_break(new)
+    // Nothing in its place takes the lines out.
+    for line in if new.is_empty() { [] } else { written.split("\n") } {
+        let words = line.trim()
+        let start = if words.is_empty() { "" } else { translated(pairs, indentation(line)) ?? return .None }
+        out.push("$start$words$end")
+    }
+    for line in lines[place + wanted.len()..] { out.push(line.clone()) }
+    .Some(std.text.join(out, "\n"))
+}
+
+priv fn without_last_break(text: str) -> str {
+    let end = if text.ends_with("\n") { text.len() - 1 } else { text.len() }
+    text[0..end].clone()
+}
+
+/// Where these lines are, without regard to the spaces around them.
+priv fn only_place(lines: Vec<str>, wanted: Vec<str>) -> Option<u64> {
+    let words = [ line.trim() for line in wanted ]
+    if words.all({ one => one.is_empty() }) || words.len() > lines.len() { return .None }
+    let trimmed = [ line.trim() for line in lines ]
+    let place: Option<u64> = .None
+    for start in 0..=trimmed.len() - words.len() {
+        let is_here = for i in 0..words.len() {
+            if trimmed[start + i] != words[i] { break false }
+        } else {
+            true
+        }
+        if !is_here { continue }
+        if place.is_some() { return .None }
+        place = .Some(start)
+    }
+    place
+}
+
+/// The spaces and tabs in front of a line.
+priv fn indentation(line: str) -> str {
+    let end: u64 = 0
+    while end < line.len() && (line.byte(end) == ' ' || line.byte(end) == '\t') { end += 1 }
+    line[0..end].clone()
+}
+
+/// An indentation of the model as the file writes it. One that is deeper than all known ones goes on from the
+/// deepest, if both are written in the same way.
+priv fn translated(pairs: Map<str, str>, theirs: str) -> Option<str> {
+    if pairs.lookup(theirs) is .Some(ours) { return .Some(ours) }
+    let best: Option<(str, str)> = .None
+    for known in pairs.keys_view() {
+        let ours = pairs.lookup(known) ?? ""
+        let is_same_way = ours.ends_with(known) || known.ends_with(ours)
+        let is_deeper = if best is .Some((so_far, _)) { known.len() > so_far.len() } else { true }
+        if theirs.starts_with(known) && is_same_way && is_deeper { best = .Some((known.clone(), ours)) }
+    }
+    let .Some((known, ours)) = best else { return .None }
+    .Some("$ours${theirs[known.len()..]}")
+}

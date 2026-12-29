@@ -29,10 +29,25 @@ priv fn project_of(folder: str) -> Project needs { std.sys.Fs, std.sys.Env } {
     if known.folder == folder { known } else { Project { folder: folder.clone() } }
 }
 
-pub fn Project.save(p: Project) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+/// Changes what is allowed, here and for later. What another Ichor has kept for this project in the meantime
+/// stays, also when that took something back. Without a file it counts for this session only.
+pub fn Project.keep(mut p: Project, change: (mut Project) -> () from { change })
+    needs { std.sys.Fs, std.sys.Env }
+{
+    change(mut p)
     let file = project_file(p.folder)
-    std.sys.Fs.make_dir_all(folder_of(file) ?? ".")?
-    std.sys.write_text(file, std.json.encode_pretty(p))?
+    let kept = try alone_with<Project, std.sys.IoError>(file) {
+        let latest = project_of(p.folder)
+        change(mut latest)
+        std.sys.write_text(file, std.json.encode_pretty(latest))?
+        latest
+    }
+    if kept is .Ok(latest) { p = latest.clone() }
+}
+
+/// Takes over what another Ichor has kept in the meantime.
+pub fn Project.refresh(mut p: Project) needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Fs.exists(project_file(p.folder)) ?? false { p = project_of(p.folder) }
 }
 
 priv fn project_file(folder: str) -> str needs { std.sys.Env } {
@@ -59,6 +74,17 @@ pub fn Project.allow_command(mut p: Project, command: str, fence: Fence) {
 
 pub fn Project.allow_check(mut p: Project, check: str, fence: Fence) {
     if fence == .Open { p.open_checks.push(check.clone()) } else { p.checks.push(check.clone()) }
+}
+
+/// Allows something no longer, whatever it is.
+pub fn Project.take_back(mut p: Project, gone: str) {
+    p.open_commands = [ one.clone() for one in p.open_commands if one != gone ]
+    p.open_checks = [ one.clone() for one in p.open_checks if one != gone ]
+    p.commands = [ one.clone() for one in p.commands if one != gone ]
+    p.checks = [ one.clone() for one in p.checks if one != gone ]
+    p.servers = [ one.clone() for one in p.servers if one != gone ]
+    p.tools = [ one.clone() for one in p.tools if one != gone ]
+    p.hosts = [ one.clone() for one in p.hosts if one != gone ]
 }
 
 /// Whether a command is one program with plain words. What a shell would make more of needs a yes.
@@ -113,14 +139,7 @@ priv fn change_permissions(theme: Theme, mut project: Project)
         let hint = "Enter takes one back, Ctrl-C leaves"
         let .Some(number) = choose(theme, "allowed", hint, Menu.with_abouts(names, abouts)) else { return }
         let gone = names[number].clone()
-        project.open_commands = [ one.clone() for one in project.open_commands if one != gone ]
-        project.open_checks = [ one.clone() for one in project.open_checks if one != gone ]
-        project.commands = [ one.clone() for one in project.commands if one != gone ]
-        project.checks = [ one.clone() for one in project.checks if one != gone ]
-        project.servers = [ one.clone() for one in project.servers if one != gone ]
-        project.tools = [ one.clone() for one in project.tools if one != gone ]
-        project.hosts = [ one.clone() for one in project.hosts if one != gone ]
-        project.save() ?? ()
+        project.keep() { mut p => p.take_back(gone) }
         say(noted(theme, "asks", gone))
         continue()
     }

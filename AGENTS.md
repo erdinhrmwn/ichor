@@ -42,6 +42,9 @@ blood build ichor.main -o ichor           # ./ichor is ignored by Git
   `clean_environment()`.
 - A page is fetched only from a server that got a yes. One that leads elsewhere is not followed.
 - HTTPS goes by way of `/usr/bin/curl` on purpose, as nobody has audited the TLS of Blood yet.
+- Files are written with `std.sys.write_text`, which leaves the old one or the new one. What several Ichors write
+  is read again inside `alone_with` (`kept.blood`) just before.
+- An answer counts only when it is whole: `reply_in_stream` fails with `.Lost` otherwise, and it is asked for again.
 - Fields added to `Record` need a default, as `tasks` has, or sessions kept earlier are left out without a word.
 
 ## Habits
@@ -58,5 +61,8 @@ blood build ichor.main -o ichor           # ./ichor is ignored by Git
 ## Tests
 
 - In `src/<file>_tests.blood`, named as a sentence about behaviour: `test "a link does not lead out of the project"`.
-- No real disk, clock or process: `provide { std.sys.MemFs, std.sys.Process.Test, … }`. `session_tests.blood` has
+- `broken_tests.blood` makes up broken and harmful input. What reads something new from outside gets a test there.
+  Before a release, let it go on for longer: `blood test src/broken_tests.blood --release --engine native --seeds 2000`.
+- `network_tests.blood` has a server that breaks off its answers, and `files_tests.blood` a disk that fails.
+- No real disk, clock or process otherwise: `provide { std.sys.MemFs, std.sys.Process.Test, … }`. `session_tests.blood` has
   `Model.Script` (answers in order), `Person.Willing`, `Stop.Never`, `Outer.Script`, `Helpers.Script` and `Jobs.Script`; `Person.Absent` says no to all.

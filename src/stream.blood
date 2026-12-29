@@ -4,7 +4,7 @@ namespace ichor
 @derive(std.Json)
 priv struct Piece {
     choices: Option<Vec<PieceChoice>>
-    usage: Option<Usage>
+    usage: Option<WireUsage>
     error: Option<std.json.Value>
 }
 
@@ -44,21 +44,39 @@ priv fn is_stream(body: str) -> bool {
     start.starts_with("data:") || start.starts_with("event:") || start.starts_with(":")
 }
 
+/// How servers say that the trouble is theirs, and passes.
+priv const SIGNS_OF_TROUBLE: [str; 9] = [
+    "overloaded", "rate limit", "rate_limit", "server error", "server_error", "timeout", "timed out",
+    "unavailable", "busy"
+]
+priv const BROKE_OFF: str = "the answer broke off before its end"
+
 /// Puts the pieces together. One that breaks off is refused, as half a command must not be run.
 priv fn reply_in_stream(body: str) -> Reply fails { ModelError } {
     let draft = Draft {}
-    for line in body.lines() {
+    let lines = body.lines()
+    for i in 0..lines.len() {
+        let line = lines[i]
         if !line.starts_with("data:") { continue }
         let data = line["data:".len()..].trim()
         if data == "[DONE]" { draft.is_whole = true }
         if data.is_empty() || data == "[DONE]" { continue }
         let piece = std.json.decode<Piece>(data) catch {
-            bad => fail .Garbled("${bad.format()}: ${start_of(data, GLIMPSE)}")
+            bad => {
+                let is_cut = i + 1 == lines.len() && !body.ends_with("\n")
+                if is_cut { fail .Lost(BROKE_OFF) }
+                fail .Garbled("${bad.format()}: ${start_of(data, GLIMPSE)}")
+            }
         }
-        if piece.error.is_some() { fail .Garbled(problem_in(data)) }
+        if piece.error.is_some() {
+            let words = std.text.lower(data)
+            let does_pass = SIGNS_OF_TROUBLE.any({ sign => words.contains(sign) })
+            let why = problem_in(data)
+            fail if does_pass { ModelError.Lost(why) } else { ModelError.Garbled(why) }
+        }
         draft.add(piece)
     }
-    if !draft.is_whole { fail .Garbled("it broke off before its end") }
+    if !draft.is_whole { fail .Lost(BROKE_OFF) }
 
     let message = Message { role: .Assistant }
     if !draft.words.is_empty() { message.content = .Some(draft.words.clone()) }
@@ -67,7 +85,7 @@ priv fn reply_in_stream(body: str) -> Reply fails { ModelError } {
 }
 
 priv fn Draft.add(mut d: Draft, piece: Piece) {
-    if piece.usage is .Some(usage) { d.usage = usage }
+    if piece.usage is .Some(told) { d.usage = told.usage() }
     let choices = piece.choices.clone() ?? []
     if choices.is_empty() { return }
     if choices[0].finish_reason.is_some() { d.is_whole = true }

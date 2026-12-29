@@ -12,15 +12,6 @@ priv const BYTES_AT_ONCE: u64 = 60_000
 priv struct ReadArguments { path: str, from_line: u64 = 1 }
 
 @derive(std.Json)
-priv struct EditArguments {
-    path: str
-    old: str
-    @std.Json(rename: "new")
-    replacement: str
-    all: bool = false
-}
-
-@derive(std.Json)
 priv struct WriteArguments { path: str, text: str }
 
 /// A change that is worked out but not made yet, so that a person can look at it first.
@@ -62,29 +53,6 @@ priv fn read_file(folder: str, given: ReadArguments) -> str needs { std.sys.Fs }
     out
 }
 
-priv fn with_windows_ends(text: str) -> str { text.replace("\r\n", "\n").replace("\n", "\r\n") }
-
-/// Works out what an edit would do.
-priv fn plan_edit(folder: str, given: EditArguments) -> Change needs { std.sys.Fs } fails { ToolError } {
-    let path = place_to_change(folder, given.path)?
-    if given.old.is_empty() { fail ToolError { why: "old is empty: use write_file for a new file" } }
-    if given.old == given.replacement { fail ToolError { why: "old and new are the same" } }
-    let before = text_of(path)?
-    // Models write lines as Unix does. A file with the line ends of Windows keeps them.
-    let (old, new) = (given.old.clone(), given.replacement.clone())
-    if count_of(before, old) == 0 && before.contains("\r\n") {
-        old = with_windows_ends(old)
-        new = with_windows_ends(new)
-    }
-    let times = count_of(before, old)
-    if times == 0 { fail ToolError { why: "old is not in the file. Read it again: it has to match exactly" } }
-    if times > 1 && !given.all {
-        fail ToolError { why: "old is there $times times. Add lines around it, or set all to true" }
-    }
-    let after = before.replace(old, new)
-    Change { path, before: .Some(before), after }
-}
-
 /// Works out what writing a whole file would do.
 priv fn plan_write(folder: str, given: WriteArguments) -> Change needs { std.sys.Fs } fails { ToolError } {
     let path = place_to_change(folder, given.path)?
@@ -100,8 +68,15 @@ priv fn make_change(change: Change) needs { std.sys.Fs } fails { ToolError } {
     std.sys.Fs.make_dir_all(folder) catch {
         std.sys.IoError { kind, .. } => fail ToolError { why: "cannot make the folder: $kind" }
     }
-    // Not by way of a second file that takes its place, which would lose the rights of this one.
-    std.sys.write_text(change.path, change.after) catch {
+    // Both write beside it first and keep its rights: whatever happens, the old text or the new one is there.
+    // A new file is made as other programs make them, and not for this person only.
+    try {
+        if change.before.is_some() {
+            std.sys.write_text(change.path, change.after)?
+        } else {
+            std.sys.Fs.write_durable(change.path, std.bytes.of_str(change.after), .Stable)?
+        }
+    } catch {
         std.sys.IoError { kind, .. } => fail ToolError { why: "cannot write it: $kind" }
     }
 }
@@ -119,15 +94,4 @@ priv fn take_back(folder: str, change: Change) needs { std.sys.Fs } fails { Tool
     } catch {
         std.sys.IoError { kind, .. } => fail ToolError { why: "cannot write it: $kind" }
     }
-}
-
-priv fn count_of(text: str, part: str) -> u64 {
-    let times: u64 = 0
-    let from: u64 = 0
-    while from <= text.len() {
-        let at = text.find_from(part, from) catch { NotFound {} => return times }
-        times += 1
-        from = at + part.len()
-    }
-    times
 }

@@ -417,6 +417,8 @@ priv fn is_divider(row: Vec<str>) -> bool {
 /// Rows in columns, the first one as the head. Cells that are too wide go on in the next line.
 priv fn table_of(theme: Theme, rows: Vec<Vec<str>>, width: u64) -> str {
     let widths = widths_for(rows, width)
+    // Nothing but bars.
+    if widths.is_empty() { return "\n" }
     let out = ""
     for i in 0..rows.len() {
         let cells: Vec<Vec<str>> = []

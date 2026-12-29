@@ -61,7 +61,7 @@ ICHOR_FROM="file://$PWD/dist" ./install.sh
 | `session.blood` | one agent at work, with a conversation, tools, rights and limits of its own |
 | `message.blood`, `model.blood` | the format of the messages, and the way to the server, by curl |
 | `tool.blood` | the tools as the model sees them |
-| `files.blood`, `find.blood`, `shell.blood` | what the tools do |
+| `files.blood`, `edit.blood`, `find.blood`, `shell.blood` | what the tools do |
 | `jobs.blood` | commands that go on in the background |
 | `page.blood`, `html.blood` | pages of the web, and turning them into text |
 | `update.blood` | new versions of Ichor |
@@ -72,12 +72,13 @@ ICHOR_FROM="file://$PWD/dist" ./install.sh
 | `sandbox.blood` | what is around a command: nothing, or the sandbox of the system |
 | `image.blood` | images that the model gets to see |
 | `mention.blood`, `settings.blood` | files named with `@`, and what is shown |
-| `stop.blood` | Ctrl-C while it works |
+| `stop.blood` | Ctrl-C and closed terminals while it works |
 | `person.blood`, `terminal.blood`, `theme.blood` | who is asked, and how it looks |
 | `stream.blood` | answers that come in pieces |
 | `editor.blood`, `keyboard.blood`, `menu.blood` | the line to write in, the keys, and the lists to choose from |
 | `conversation.blood`, `command.blood` | one task after the other, and the commands between them |
 | `record.blood` | conversations that are kept |
+| `kept.blood` | files that several Ichors write to |
 | `mode.blood` | how much is done without asking |
 | `helper.blood` | agents that look something up for another one |
 | `skill.blood`, `outer.blood` | skills, and servers for tools |

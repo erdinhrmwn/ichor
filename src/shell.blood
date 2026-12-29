@@ -79,8 +79,10 @@ priv fn run_fenced(folder: str, line: str, fence: Fence) -> (str, str)
 {
     let child = spawn_fenced(folder, line, fence)?
     let written = std.bytes.Bytes.new()
+    Stop.hold_end()
     let end = watch(mut child, mut written)
     if end is .Exited(_) { let_go(move child) } else { std.sys.IoChild.abort(move child) }
+    Stop.let_end()
 
     let output = middle_out(std.text.from_utf8_lossy(written.view_of()))
     match end {

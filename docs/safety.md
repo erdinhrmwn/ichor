@@ -31,7 +31,7 @@ Some answers last longer than once. `a` allows the same command until the sessio
 
 **Your key.** Ichor sends the key to your server and nowhere else. It never appears in the list of running programs, and is not in the environment of commands.
 
-**Costs.** A task ends after 60 answers of the model. When a session has used two million tokens, Ichor asks whether to go on. An agent that was sent out gets 25 answers or 400,000 tokens, and then one last answer for its report.
+**Costs.** A task ends after 60 answers of the model. When a session has used two million tokens, Ichor asks whether to go on. Tokens that your server still had in its cache count for a tenth. An agent that was sent out gets 25 answers or 400,000 tokens, and then one last answer for its report.
 
 ## The sandbox
 

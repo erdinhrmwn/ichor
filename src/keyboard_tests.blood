@@ -102,6 +102,7 @@ test "what is offered is taken with Right, and only while there is no text" {
 
 test "files are named with an @ before them" {
     let found = mentions_in("(@src/a.ts) and @\"my file.md\", @src/a.ts, me@home.example @b. @")
+    assert mentions_in("Look at @café, please") == ["café"]
     assert std.text.join(found, "|") == "src/a.ts|my file.md|b"
     assert mention_of("my file.md") == "@\"my file.md\" " && mention_of("a") == "@a "
 }
