@@ -40,7 +40,8 @@ echo "$digest  $archive" | $check -c -
 
 mkdir "$RUNNER_TEMP/blood"
 if [ "$kind" = zip ]; then
-  unzip -q "$archive" -d "$RUNNER_TEMP/blood"
+  # The tar of Windows itself opens zip files, and Git for Windows has no program for them.
+  "$SYSTEMROOT/System32/tar.exe" -xf "$(cygpath -w "$archive")" -C "$(cygpath -w "$RUNNER_TEMP/blood")"
   cygpath -w "$(dirname "$(find "$RUNNER_TEMP/blood" -name blood.exe | head -1)")" >> "$GITHUB_PATH"
 else
   tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
