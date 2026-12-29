@@ -106,7 +106,7 @@ priv linear struct Held { servers: Vec<OuterServer> }
 
 /// Keeps the servers running until the end. They are not in the sandbox: the person has chosen them.
 pub layer Outer.Live: Outer
-    needs { std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
 {
     let held: std.sync.Mutex<Held> = no_servers()
     defer end_servers(move held)
@@ -154,10 +154,10 @@ priv fn end_server(move server: OuterServer) needs { std.sys.Process } {
 }
 
 priv fn start_server(plan: ServerPlan, folder: str) -> OuterServer
-    needs { std.sys.Process, std.sys.Env }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
     fails { ToolError }
 {
-    let command = std.sys.command(filled_in(plan.command))
+    let command = program_named(filled_in(plan.command))
     for arg in plan.args { std.sys.arg(mut command, filled_in(arg)) }
     let env = clean_environment()
     for (name, value) in plan.env { env.push("$name=${filled_in(value)}") }

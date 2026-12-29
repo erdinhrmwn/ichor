@@ -1,0 +1,62 @@
+"""Only for the branch: goes through Ichor in a real console of Windows, with a server that answers by a script."""
+import http.server, json, os, re, subprocess, sys, tempfile, threading, time
+import winpty
+
+HOME = tempfile.mkdtemp(); PROJECT = os.path.join(HOME, "my project"); os.makedirs(os.path.join(PROJECT, "src"))
+ICHOR = os.path.abspath("ichor.exe"); bodies = []; answers = []; bad = []
+def write(name, data): open(os.path.join(PROJECT, name), "wb").write(data)
+write("a.txt", b"one\r\ntwo\r\nthree\r\n"); write(".env", b"KEY=DUMMY-SECRET"); write("src/b.ts", b"export const b = 1\n")
+subprocess.run(["git", "init", "-q"], cwd=PROJECT)
+PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f8cfc000000301010018dd8db00000000049454e44ae426082")
+open(os.path.join(HOME, "shot 1.png"), "wb").write(PNG)
+
+class Model(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self): self.send_response(200); self.end_headers(); self.wfile.write(b'{"data":[{"id":"m"}]}')
+    def do_POST(self):
+        bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        a = answers.pop(0) if answers else "Nothing."
+        d = {"content": a} if isinstance(a, str) else {"tool_calls": [{"index": i, "id": f"c{len(bodies)}{i}", "type": "function", "function": {"name": n, "arguments": json.dumps(g)}} for i, (n, g) in enumerate(a)]}
+        self.send_response(200); self.end_headers()
+        self.wfile.write(b"data: " + json.dumps({"choices": [{"index": 0, "delta": d, "finish_reason": "stop"}]}).encode() + b"\n\n")
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model); threading.Thread(target=server.serve_forever, daemon=True).start()
+ENV = {k: v for k, v in os.environ.items() if not k.startswith("ICHOR_") and k != "HOME"}; ENV.update(USERPROFILE=HOME, ICHOR_ENDPOINT=f"http://127.0.0.1:{server.server_port}", ICHOR_API_KEY="k")
+def check(name, ok, more=""): print("ok  " if ok else "BAD ", name, "" if ok else ascii(str(more))[-700:], flush=True); ok or bad.append(name)
+def told(n=0): return [m["content"] for m in bodies[-1]["messages"] if m["role"] == "tool"][-1 - n]
+
+# without a console
+answers[:] = [[("read_file", {"path": "a.txt"})], [("edit_file", {"path": "a.txt", "old": "one\ntwo", "new": "1\n2"}), ("run", {"command": "whoami"}), ("read_file", {"path": ".env"}), ("read_file", {"path": ".env."}), ("read_file", {"path": "src\\b.ts"}), ("list_files", {"folder": "."})], "Done."]
+r = subprocess.run([ICHOR, "--yes", "--model", "m", "go"], cwd=PROJECT, env=ENV, capture_output=True, timeout=90); out = r.stdout.decode("utf8", "replace") + r.stderr.decode("utf8", "replace")
+check("a script works", r.returncode == 0 and "Done." in out, out)
+if bodies: 
+    t = [m["content"] for m in bodies[-1]["messages"] if m["role"] == "tool"]; print(ascii(t)[:1500])
+    check("edits keep the line ends", open(os.path.join(PROJECT, "a.txt"), "rb").read() == b"1\r\n2\r\nthree\r\n"); check("no command without a sandbox in a script", "no sandbox" in t[2], t[2]); check("secrets are refused", all(x.startswith("error") for x in t[3:5]), t[3:5]); check("backslashes work", "export const b" in t[5], t[5])
+
+# in a console
+class Console:
+    def __init__(self, *args, size=(30, 100)):
+        self.p = winpty.PtyProcess.spawn([ICHOR, *args], cwd=PROJECT, env=ENV, dimensions=size); self.all = ""; self.got = ""
+        threading.Thread(target=self.pump, daemon=True).start()
+    def pump(self):
+        while True:
+            try: self.got += self.p.read(65536)
+            except EOFError: return
+    def until(self, what, t=15):
+        end = time.time() + t
+        while time.time() < end:
+            if what and re.search(what, plain(self.got), re.S): time.sleep(.3); break
+            time.sleep(.05)
+        g = self.got; self.all += g; self.got = ""; return plain(g)
+    def key(self, k): self.p.write(k); time.sleep(.15)
+def plain(t): return re.sub(r"\x1b(\[[0-9;?<>]*[a-zA-Z]|\][^\x07]*\x07|[78])", "", t)
+c = Console("--model", "m"); o = c.until("commands"); check("it begins in a console, with its frame", "ICHOR" in o and "\u256d" in o and "\u2570" in o, o)
+answers[:] = ["H\u00e9llo \U0001f600."]; c.key("hi"); c.key("\x1b[D"); c.key("X"); c.key("\r"); o = c.until("llo"); check("keys and arrows", bodies[-1]["messages"][-1]["content"].startswith("hXi"), bodies[-1]["messages"][-1]); check("words beyond ASCII", "H\u00e9llo" in o, o); c.until("commands")
+answers[:] = [[("run", {"command": "Write-Output \"$env:USERNAME $(1+1) \u00e9\"; Get-Content .env"})], "Ran."]; c.key("run"); c.key("\r"); o = c.until("allow"); check("a command is asked for", "Write-Output" in o, o); c.key("y"); c.until("Ran\\."); check("and runs in PowerShell", " 2 \u00e9" in told() and "exit status 0" in told(), told()); c.until("commands")
+answers[:] = [[("run", {"command": "Start-Sleep 60"})], "Late."]; c.key("wait"); c.key("\r"); c.until("allow"); c.key("y"); time.sleep(3); t0 = time.time(); c.key("\x03"); o = c.until("stopped", 12); check("Ctrl-C stops a command, and not Ichor", "stopped" in o and time.time() - t0 < 6 and c.p.isalive(), o); time.sleep(1)
+left = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'powershell.exe' -and $_.CommandLine -like '*EncodedCommand*' }).Count"], capture_output=True, text=True).stdout.strip(); check("nothing of it is left", left in ("", "0"), left)
+answers[:] = ["A dot."]; c.until("commands", 3); c.key("\x1b[200~" + '"' + os.path.join(HOME, "shot 1.png") + '"' + "\x1b[201~"); c.key(" what"); c.key("\r"); c.until("A dot"); check("an image that is dragged in", isinstance(bodies[-1]["messages"][-1]["content"], list), bodies[-1]["messages"][-1])
+answers[:] = [[("ask_agent", {"task": "look"}), ("ask_agent", {"task": "look too"})], "One found it.", "Two found it.", "Both."]; c.until("commands", 3); c.key("agents"); c.key("\r"); o = c.until("Both", 25); check("agents help", "found it" in told() and "found it" in told(1), o)
+c.until("commands", 3); c.key("/"); c.key("sta"); c.key("\r"); o = c.until("sandbox"); check("commands with /", "sandbox" in o, o)
+c.key("\x03"); time.sleep(1.5); check("Ctrl-C with nothing written leaves", not c.p.isalive())
+kept = [os.path.join(d, f) for d, _, fs in os.walk(os.path.join(HOME, ".config")) for f in fs]; check("the conversation is kept", any("sessions" in k for k in kept), kept)
+print("BAD:", bad); sys.exit(1 if bad else 0)

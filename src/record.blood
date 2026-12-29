@@ -64,7 +64,7 @@ priv fn records_folder(folder: str) -> str needs { std.sys.Env } {
 
 /// A path as the name of one file. Two paths can have the same.
 priv fn file_name_for(path: str) -> str {
-    let name = path.replace("/", "-")
+    let name = path.replace("/", "-").replace(":", "")
     let start = name.floor_char_boundary(name.len() - std.num.min(name.len(), LONGEST_NAME))
     name[start..].clone()
 }

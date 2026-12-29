@@ -127,15 +127,18 @@ priv fn let_go(move child: std.sys.IoChild) needs { std.sys.Process } {
 
 /// The environment without the key of the server and whatever else looks like a secret.
 priv fn clean_environment() -> Vec<str> needs { std.sys.Env } {
-    [ "$name=$value" for (name, value) in std.sys.Env.vars() if !is_secret_name(name) ]
+    [ "$name=$value" for (name, value) in std.sys.Env.vars() if is_for_commands(name) ]
+}
+
+/// Windows has variables with a name that begins with `=`, which are its own.
+priv fn is_for_commands(name: str) -> bool {
+    !name.is_empty() && !name.starts_with("=") && !is_secret_name(name)
 }
 
 priv fn is_secret_name(name: str) -> bool {
     let big = std.text.upper(name)
     SECRET_WORDS.any({ word => big.contains(word) })
 }
-
-priv fn home() -> str needs { std.sys.Env } { std.sys.Env.var("HOME") ?? "" }
 
 /// Keeps the beginning and the end of a long text.
 priv fn middle_out(text: str) -> str {

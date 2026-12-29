@@ -293,7 +293,7 @@ priv fn fetch_once(server: Server, route: str, body: str, is_told: bool) -> str
     needs { std.sys.Process, Person, Stop }
     fails { ModelError }
 {
-    let command = std.sys.command("/usr/bin/curl")
+    let command = std.sys.command(curl())
     // Without the settings of the person, which could send the key elsewhere.
     for word in ["--disable", "--config", "-"] { std.sys.arg(mut command, word) }
     command.stderr = .Capture

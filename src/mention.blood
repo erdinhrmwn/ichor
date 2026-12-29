@@ -39,8 +39,8 @@ priv fn mention_of(path: str) -> str { if path.contains(" ") { "@\"$path\" " } e
 priv fn Session.attach_image(mut s: Session, path: str) -> str
     needs { Person, std.sys.Fs, std.sys.Env }
 {
-    let whole = if path.starts_with("~/") { "${home()}${path[1..]}" } else { path.clone() }
-    if !whole.starts_with("/") { whole = "${s.home_folder()}/$whole" }
+    let whole = if path.starts_with("~/") { "${home()}${path[1..]}" } else { slashed(path) }
+    if !is_full(whole) { whole = "${s.home_folder()}/$whole" }
     if !(std.sys.Fs.exists(whole) ?? false) { return "" }
     s.look_at(whole, path) catch {
         ToolError { why } => {

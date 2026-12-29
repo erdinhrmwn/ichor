@@ -75,9 +75,15 @@ priv const NO_IMAGE: str = "it cannot be shown. PNG, JPEG, GIF, WebP, BMP and TI
 /// backslash before each space, or in quotes. Nothing for any other text.
 priv fn dragged_image(text: str) -> Option<str> needs { std.sys.Fs } {
     let path = text.trim()
-    let is_quoted = path.len() > 2 && path.starts_with("'") && path.ends_with("'")
-    path = if is_quoted { path[1..path.len() - 1].clone() } else { without_escapes(path) }
-    let is_file = path.starts_with("/") && !path.contains("\n") && is_image_name(path)
+    // Terminals quote it in their own ways. On Windows a backslash is a part of the path.
+    let is_quoted = path.len() > 2 && path.byte(0) == path.byte(path.len() - 1) && "'\"".contains(path[0..1])
+    if is_quoted { path = path[1..path.len() - 1].clone() }
+    if std.os.target() is .Windows {
+        path = slashed(path)
+    } else if !is_quoted {
+        path = without_escapes(path)
+    }
+    let is_file = is_full(path) && !path.contains("\n") && is_image_name(path)
     if is_file && (std.sys.Fs.exists(path) ?? false) { .Some(path) } else { .None }
 }
 

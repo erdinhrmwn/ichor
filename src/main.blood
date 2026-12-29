@@ -35,6 +35,10 @@ priv const HELP: str = """
     """
 
 pub fn main() -> u8 {
+    // Consoles of Windows show colours only to programs that ask for it.
+    if std.os.target() is .Windows {
+        provide { std.os.Libc } { let _ = std.sys.enable_vt_out() }
+    }
     provide { std.sys.Host } {
         let args = std.os.args()
         if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
@@ -51,13 +55,16 @@ pub fn main() -> u8 {
         if args.len() == 1 && args[0] == HELPER_OPTION { return work_as_helper() }
         let is_script = false
         let wanted = ""
-        let is_fenced = settings().uses_sandbox
+        let is_fenced = settings().uses_sandbox && has_sandbox()
         let words = args.clone()
         while !words.is_empty() {
             let taken: u64 = 1
             match words[0] {
                 "--yes" => is_script = true
-                "--sandbox" => is_fenced = true
+                "--sandbox" => {
+                    if !has_sandbox() { return complain("there is no sandbox on Windows yet") }
+                    is_fenced = true
+                }
                 "--model" if words.len() > 1 => {
                     wanted = words[1].clone()
                     taken = 2
@@ -137,11 +144,11 @@ priv fn greeting(desk: Desk, session: Session) -> str needs { std.sys.Fs, std.sy
 
 /// The folder where it was started. Not all of the computer, and not all that belongs to the person.
 priv fn project_folder() -> str needs { std.sys.Fs, std.sys.Env } fails { ToolError } {
-    let folder = std.sys.Fs.resolve(".") catch {
+    let folder = real_path(".") catch {
         std.sys.IoError { .. } => fail ToolError { why: "cannot tell which folder this is" }
     }
-    let home = std.sys.Fs.resolve(home()) ?? home()
-    if folder == "/" || is_below(folder, home) {
+    let home = real_path(home()) ?? home()
+    if folder == "/" || folder.ends_with(":/") || is_below(folder, home) {
         fail ToolError { why: "start it in the folder of a project" }
     }
     folder

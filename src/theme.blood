@@ -71,5 +71,7 @@ priv fn theme_for(is_terminal: bool) -> Theme needs { std.sys.Env } {
     let wants_none = std.sys.Env.var_non_empty("NO_COLOR").is_some() || setting("TERM") == "dumb"
     if !is_terminal || wants_none { return Theme.none() }
     let colours = setting("COLORTERM")
-    if colours == "truecolor" || colours == "24bit" { Theme.full() } else { Theme.simple() }
+    // Windows Terminal has all colours, and says who it is instead.
+    let is_full = colours == "truecolor" || colours == "24bit" || !setting("WT_SESSION").is_empty()
+    if is_full { Theme.full() } else { Theme.simple() }
 }

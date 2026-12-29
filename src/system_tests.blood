@@ -1,0 +1,38 @@
+namespace ichor
+
+test "paths of Windows become paths with forward slashes" {
+    assert path_from_windows("C:\\Users\\me\\a b.txt") == "C:/Users/me/a b.txt"
+    assert path_from_windows("\\\\?\\C:\\long") == "C:/long"
+    assert path_from_windows("\\\\?\\UNC\\server\\share") == "//server/share"
+    assert has_drive("C:/a") && !has_drive("C:a") && !has_drive("/a") && !has_drive("")
+}
+
+test "names that Windows reads as another file are refused" {
+    for path in [".env.", ".env ", "a/.env::$$DATA", "C:.env", "nul", "sub/CON.txt", "COM1", "a./b"] {
+        assert is_misleading(path)
+    }
+    for path in ["C:/project/a.ts", "../a", "./a.b/c", ".env", "console.ts", "comma.ts", "a/..", "null.ts"] {
+        assert !is_misleading(path)
+    }
+}
+
+test "a line reaches PowerShell as it is, with whatever is in it" {
+    let sent = std.enc.base64_decode_vec(std.bytes.of_str(for_powershell("echo 'é \"x\" 😀'")), .Standard)?
+    let units: Vec<u32> = [ sent[i * 2].to_u32() + sent[i * 2 + 1].to_u32() * 256 for i in 0..sent.len() / 2 ]
+    // The end of the line: a face takes two units.
+    let face: Vec<u32> = [0xd83d, 0xde00, 39]
+    let found = false
+    for i in 0..units.len() - 2 {
+        if units[i] == face[0] && units[i + 1] == face[1] && units[i + 2] == face[2] { found = true }
+    }
+    assert found && units.contains(0xe9)
+}
+
+test "a file keeps the line ends of Windows" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project")?
+        std.sys.write_text("/project/a.txt", "one\r\ntwo\r\nthree\r\n")?
+        let given = EditArguments { path: "a.txt", old: "one\ntwo", replacement: "1\n2" }
+        assert plan_edit("/project", given)?.after == "1\r\n2\r\nthree\r\n"
+    }
+}

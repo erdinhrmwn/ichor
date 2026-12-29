@@ -12,6 +12,7 @@ case "$(uname -s) $(uname -m)" in
   "Darwin arm64") system=macos-arm64 ;;
   "Linux x86_64") system=linux-x86_64 ;;
   "Linux aarch64") system=linux-arm64 ;;
+  MINGW*" x86_64") system=windows-x86_64 ;;
   *) stop "there is no release for this system" ;;
 esac
 wanted=${1:-$system}
@@ -20,7 +21,12 @@ if [ "$wanted" != "$system" ]; then
   [ "$wanted" = linux-x86_64 ] || stop "only linux-x86_64 can be built on another system"
   set -- --target x86_64-unknown-linux-gnu
 fi
+program=ichor
 name=ichor-$wanted.tar.gz
+if [ "$wanted" = windows-x86_64 ]; then
+  program=ichor.exe
+  name=ichor-$wanted.zip
+fi
 version=$(sed -n 's/^    version: "\(.*\)"$/\1/p' package.blood)
 [ -n "$version" ] || stop "package.blood names no version"
 
@@ -28,15 +34,15 @@ blood check
 blood lint
 blood test
 # For every processor of its kind, and not only for ones as new as this one.
-BLOOD_CPU=generic blood build --release "$@" ichor.main -o ichor
+BLOOD_CPU=generic blood build --release "$@" ichor.main -o "$program"
 grep -q "VERSION: str = \"$version\"" src/main.blood || stop "main.blood and package.blood name different versions"
-if [ "$wanted" = "$system" ]; then ./ichor --version; fi
-if grep -aqF "$HOME" ichor; then stop "the program holds a path of this computer"; fi
+if [ "$wanted" = "$system" ]; then "./$program" --version; fi
+if grep -aqF "$HOME" "$program"; then stop "the program holds a path of this computer"; fi
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/licenses" dist
-cp ichor LICENSE "$work/"
+cp "$program" LICENSE "$work/"
 # Parts of Blood and its library are in the program, so their terms go with it.
 found=$(command -v blood)
 while [ -L "$found" ]; do
@@ -51,13 +57,16 @@ for file in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
 done
 
 # Without the name of who packed it. The two systems have different programs for this.
-if [ "$(uname -s)" = Darwin ]; then
+if [ "$wanted" = windows-x86_64 ]; then
+  (cd "$work" && "$SYSTEMROOT/System32/tar.exe" -a -cf files.zip "$program" LICENSE licenses)
+  mv "$work/files.zip" "dist/$name"
+elif [ "$(uname -s)" = Darwin ]; then
   COPYFILE_DISABLE=1 tar --uid 0 --gid 0 --uname root --gname wheel \
     -czf "dist/$name" -C "$work" ichor LICENSE licenses
 else
   tar --owner=0 --group=0 --numeric-owner -czf "dist/$name" -C "$work" ichor LICENSE licenses
 fi
 if command -v sha256sum >/dev/null 2>&1; then check=sha256sum; else check='shasum -a 256'; fi
-(cd dist && $check ichor-*.tar.gz > SHA256SUMS)
+(cd dist && $check ichor-*.* > SHA256SUMS)
 printf 'Version %s is ready:\n' "$version"
 ls -l "dist/$name" dist/SHA256SUMS

@@ -29,7 +29,7 @@ priv fn project_of(folder: str) -> Project needs { std.sys.Fs, std.sys.Env } {
 
 pub fn Project.save(p: Project) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let file = project_file(p.folder)
-    std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
+    std.sys.Fs.make_dir_all(folder_of(file) ?? ".")?
     std.sys.write_text(file, std.json.encode_pretty(p))?
 }
 

@@ -25,12 +25,15 @@ priv const SECRET_PLACES: [str; 8] = [
     ".ssh", ".aws", ".gnupg", ".config/gh", ".netrc", ".npmrc", "Library/Keychains", ".local/share/keyrings"
 ]
 
+/// Whether this system has a sandbox for commands.
+priv fn has_sandbox() -> bool { !(std.os.target() is .Windows) }
+
 /// A shell with this line. Fails when a sandbox is wanted and there is none: then the command does not run.
 priv fn shell_with(folder: str, line: str, fence: Fence) -> std.sys.Command
     needs { std.sys.Fs, std.sys.Process, std.sys.Env }
     fails { ToolError }
 {
-    if fence == .Open { return command_of(["/bin/sh", "-c", line.clone()]) }
+    if fence == .Open { return command_of(shell_words(line)) }
     let internet = fence == .Online
     match std.os.target() {
         .MacOs => {
@@ -127,7 +130,7 @@ priv fn words_for_linux(folder: str, home: str, internet: bool) -> Vec<str> need
         // What is not there needs no cover, and bubblewrap would have to make it first.
         if !(std.sys.Fs.exists(path) ?? false) { continue }
         // A link cannot be covered, but what it leads to can.
-        let real = std.sys.Fs.resolve(path) ?? continue
+        let real = real_path(path) ?? continue
         if (try std.sys.Fs.list(real)).is_ok() {
             out.push("--tmpfs")
             out.push(real)

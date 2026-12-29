@@ -167,7 +167,7 @@ priv fn numbered(index: u64) -> str {
 
 /// What a file is written in, by the end of its name.
 priv fn language_of(path: str) -> str {
-    let name = std.path.file_name(path) ?? path
+    let name = std.path.file_name_in(.Posix, path) ?? path
     let dot = name.rfind(".") ?? 0
     if dot == 0 { "" } else { name[dot + 1..].clone() }
 }
