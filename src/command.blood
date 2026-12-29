@@ -133,7 +133,7 @@ priv fn looks_like_command(line: str) -> bool {
 
 /// Lets the person choose a command or a skill, or go on writing when it is neither.
 priv fn choose_command(theme: Theme, keyboard: Keyboard, skills: Vec<Skill>) -> Slash
-    needs { std.sys.Stdio, std.sys.Tty }
+    needs { Stop, std.sys.Stdio, std.sys.Tty }
 {
     let names = [ command.name() for command in COMMANDS ]
     let abouts = [ command.about() for command in COMMANDS ]

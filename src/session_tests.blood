@@ -71,6 +71,7 @@ priv layer Person.Stopping: Person {
 
 pub layer Stop.Never: Stop {
     fn is_asked() -> bool { false }
+    fn is_key_coming() -> bool { true }
     fn forget() {}
     fn hold_end() {}
     fn let_end() {}
@@ -78,6 +79,7 @@ pub layer Stop.Never: Stop {
 
 priv layer Stop.Always: Stop {
     fn is_asked() -> bool { true }
+    fn is_key_coming() -> bool { false }
     fn forget() {}
     fn hold_end() {}
     fn let_end() {}
@@ -303,7 +305,7 @@ test "after Ctrl-C nothing more is done" {
 }
 
 test "Ctrl-C is remembered until something new begins" {
-    provide { std.sys.Signals.Test, std.sys.Process.Test } {
+    provide { std.sys.Signals.Test, std.sys.Poll.Live } {
         provide { Stop.AtCtrlC } {
             assert !Stop.is_asked()
             std.sys.Signals.Test.inject(.Int)
@@ -314,12 +316,13 @@ test "Ctrl-C is remembered until something new begins" {
             Stop.forget()
             assert !Stop.is_asked()
             // Closing the terminal stops a command as well, and nobody can forget that.
-            Stop.hold_end()
             assert !Stop.is_asked()
             std.sys.Signals.Test.inject(.Hup)
             assert Stop.is_asked()
             Stop.forget()
             assert Stop.is_asked()
+            // Nobody waits for a key any more.
+            assert !Stop.is_key_coming()
         }
     }
 }
@@ -358,8 +361,9 @@ test "changes of the last task are taken back, but not what somebody did since" 
         let later = session()
         later.resume(s.record())
         let undone = later.undo()
-        assert undone.len() == 3 && undone[0].path == "sum.txt" && undone[0].problem.is_none()
-        assert undone[2].path == "mine.txt" && undone[2].problem == .Some("it was changed since")
+        // The latest one first.
+        assert undone.len() == 3 && undone[2].path == "sum.txt" && undone[2].problem.is_none()
+        assert undone[0].path == "mine.txt" && undone[0].problem == .Some("it was changed since")
         assert std.sys.Fs.read_text("/project/sum.txt")? == "1 + 1 = 3\n"
         assert !std.sys.Fs.exists("/project/new.txt")?
         assert std.sys.Fs.read_text("/project/mine.txt")? == "changed by hand"
@@ -368,7 +372,7 @@ test "changes of the last task are taken back, but not what somebody did since" 
         // The model gets to know, together with what the person says next.
         later.begin("Go on")
         let last = later.messages[later.messages.len() - 1].words()
-        assert last.contains("sum.txt, new.txt") && last.ends_with("Go on")
+        assert last.contains("new.txt, sum.txt") && last.ends_with("Go on")
     }
 }
 
@@ -649,4 +653,59 @@ test "what stands in for a summary is short, and in the right order" {
     assert short.find("498 é")? < short.find("499 é")?
     let joined = with_question([Message.new(.System, "a"), Message.new(.User, "b")].to_vec(), "c")
     assert joined.len() == 2 && joined[1].words() == "b\n\nc"
+}
+
+/// Says these one after the other, and never how many tokens that took.
+priv layer Model.Odd(move replies: Vec<Reply>): Model {
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+
+    fn complete(_request: Request) -> Reply { replies[count.fetch_add(1, .SeqCst)].clone() }
+    fn offers() -> Vec<Offer> { [] }
+}
+
+test "answers that are empty or cut off are asked for again, and tokens are counted without the server" {
+    let long = calls("write_file", "{\"path\":\"a.txt\",\"text\":\"half")
+    let replies = [
+        Reply { message: Message { role: .Assistant } }
+        Reply { message: long, is_cut: true }
+        Reply { message: says("This is the"), is_cut: true }
+        Reply { message: says(" end.") }
+    ]
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
+        std.sys.Clock.Test,
+        Stop.Never,
+        Outer.Script,
+        Helpers.Script,
+        Jobs.Script,
+        Model.Odd(replies.to_vec()),
+        Person.Willing,
+    } {
+        std.sys.Fs.make_dir_all("/project")?
+        let s = session()
+        assert s.work("Go")? == .Answered(" end.")
+        assert s.messages[1].words() == "Go\n\n$SAID_NOTHING"
+        assert s.messages[2].calls()[0].function.arguments == "{}"
+        assert s.messages[3].words() == "error: $CUT_CALL"
+        assert !std.sys.Fs.exists("/project/a.txt")? && s.messages[5].words() == GO_ON_AFTER_CUT
+        assert s.used.prompt_tokens > 100 && s.in_context() > 100
+    }
+}
+
+test "what somebody wrote during a task is not lost when it is taken back" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project")?
+        let path = "/project/a.txt"
+        let s = session()
+        s.note(Change { path: path.clone(), before: .Some("one"), after: "two" })
+        s.note(Change { path: path.clone(), before: .Some("two"), after: "three" })
+        assert s.past[0].changes.len() == 1
+        s.note(Change { path: path.clone(), before: .Some("three, and mine"), after: "four, and mine" })
+        std.sys.write_text(path, "four, and mine")?
+        let undone = s.undo()
+        assert std.sys.Fs.read_text(path)? == "three, and mine"
+        assert undone.len() == 2 && undone[0].problem.is_none() && undone[1].problem.is_some()
+    }
 }

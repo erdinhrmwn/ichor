@@ -37,22 +37,24 @@ priv fn broken(row: str, width: u64) -> Vec<str> {
     let look = ""
     let used: u64 = 0
     let at: u64 = 0
-    while at < row.len() {
-        if row[at..].starts_with("\x1b[") {
-            let end = (row.find_from("m", at) ?? row.len() - 1) + 1
-            look = row[at..end].clone()
+    // Terminals move to the next of their stops at a tab, which nobody can count from here.
+    let text = row.replace("\t", "    ")
+    while at < text.len() {
+        if text[at..].starts_with("\x1b[") {
+            let end = (text.find_from("m", at) ?? text.len() - 1) + 1
+            look = text[at..end].clone()
             part.push(look)
             at = end
             continue
         }
-        let end = std.text.next_grapheme(row, at)
-        let wide = std.text.grapheme_width(row[at..end])
+        let end = std.text.next_grapheme(text, at)
+        let wide = std.text.grapheme_width(text[at..end])
         if used + wide > width {
             out.push(part)
             part = look.clone()
             used = 0
         }
-        part.push(row[at..end])
+        part.push(text[at..end])
         used += wide
         at = end
     }

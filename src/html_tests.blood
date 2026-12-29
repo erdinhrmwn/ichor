@@ -94,3 +94,12 @@ test "a long page is read in parts" {
     assert first.contains("go on with from_line") && first.contains(PAGE_IS_DATA)
     assert (try part_of_page(page, 20_001)).is_err()
 }
+
+test "no page can stop Ichor or keep it busy" {
+    let address = address_in("https://a.example/")?
+    for page in ["<a href=été.html>x</a>", "<a href=>x</a>", "<a href=\"é>x", "<img alt=é", "<b é=é"] {
+        let _ = text_of_html(page, address)
+    }
+    // With quadratic work this took minutes.
+    assert text_of_html("<nav \"".repeat(100_000), address).len() < 1_000_000
+}

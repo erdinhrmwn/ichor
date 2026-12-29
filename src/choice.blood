@@ -20,7 +20,7 @@ priv fn spare_model(place: str) -> Option<Offer> needs { std.sys.Fs, std.sys.Env
 
 /// Lets the person choose that one, or none.
 priv fn choose_spare(place: str, theme: Theme) -> Option<Offer>
-    needs { Model, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty }
+    needs { Stop, Model, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty }
 {
     let now = choices().spares.lookup(place) ?? ""
     let offers = Model.offers() catch {
@@ -50,7 +50,7 @@ priv const NO_SPARE: str = "none"
 
 /// The model that was chosen for this server before, or else one that the person chooses now.
 priv fn model_to_use(place: str, theme: Theme) -> Option<Offer>
-    needs { Model, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty }
+    needs { Stop, Model, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty }
 {
     let known = choices()
     let .Some(name) = known.models.lookup(place) else { return choose_model(place, theme) }
@@ -74,7 +74,7 @@ priv fn model_named(name: str) -> Offer needs { std.sys.Fs, std.sys.Env } {
 
 /// Asks for a model, and remembers it. Nothing when there is none or nobody answers, which is told.
 priv fn choose_model(place: str, theme: Theme) -> Option<Offer>
-    needs { Model, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty }
+    needs { Stop, Model, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty }
 {
     let offers = Model.offers() catch {
         problem => {
@@ -97,7 +97,7 @@ priv fn choose_model(place: str, theme: Theme) -> Option<Offer>
 }
 
 priv fn ask_for_model(names: Vec<str>, now: str, theme: Theme) -> Option<u64>
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty }
+    needs { Stop, std.sys.Stdio, std.sys.Fs, std.sys.Tty }
 {
     if !is_somebody_there() {
         let _ = complain("start it once at a terminal to choose one of ${names.len()} models")

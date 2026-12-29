@@ -6,8 +6,38 @@ priv fn alone_with<R, E>(file: str, work: () -> R from { work } fails E) -> R
     needs { std.sys.Fs }
     fails { std.sys.IoError, E }
 {
-    std.sys.Fs.make_dir_all(folder_of(file) ?? ".")?
+    make_own_folder(folder_of(file) ?? ".")?
     let lock = std.sys.Fs.lock_path(file) catch { std.sys.IoError { .. } => return work()? }
     defer std.sys.Fs.Lock.release(move lock)
     work()?
+}
+
+/// Only for the person themselves.
+priv const ONLY_MY_FOLDER: u32 = 448
+
+/// Earlier versions made the folder of the settings so that others on this computer could look into it.
+priv fn close_own_folder() needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+    if std.os.target() is .Windows { return }
+    let path = "${home()}/.config/ichor"
+    let .Some(about) = (try std.sys.Fs.stat(path)).ok() else { return }
+    if about.mode.to_u32() % 512 == ONLY_MY_FOLDER { return }
+    let folder = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return }
+    let number = std.os.into_raw(move folder)
+    std.os.fchmod(number, ONLY_MY_FOLDER) ?? ()
+    std.sys.Fs.close(std.os.from_raw(number)) ?? ()
+}
+
+/// Makes a folder for files of Ichor. What lies in its settings nobody else may look at.
+priv fn make_own_folder(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let mark = "/.config/ichor"
+    let end = path.find(mark) ?? path.len()
+    if end < path.len() {
+        let top = path[0..end + mark.len()].clone()
+        if !is_there(top) {
+            std.sys.Fs.make_dir_all(folder_of(top) ?? "/")?
+            // Another Ichor may be faster.
+            std.sys.Fs.create_dir_mode(top, ONLY_MY_FOLDER) ?? ()
+        }
+    }
+    std.sys.Fs.make_dir_all(path)?
 }

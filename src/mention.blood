@@ -69,11 +69,13 @@ pub fn Session.read_mentions(mut s: Session, text: str) -> str
         }
         let file = try read_file(s.folder, ReadArguments { path: path.clone() })
         let folder = ListArguments { folder: path.clone() }
-        let found = if file.is_ok() { file } else { try list_files(s.folder, folder) }
+        let is_file = file.is_ok()
+        let found = if is_file { file } else { try list_files(s.folder, folder) }
         if found is .Ok(content) {
             out.push("\n\nThis is in $path:\n\n$content")
             Person.tell(.Uses { tool: .ReadFile, about: path.clone() })
-            s.has_seen(path)
+            // A folder is only listed, and nothing in it is known then.
+            if is_file { s.has_seen(path) }
         }
     }
     out.trim()

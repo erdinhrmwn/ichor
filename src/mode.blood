@@ -37,12 +37,13 @@ pub fn Mode.words(m: Mode) -> str {
 }
 
 /// What the person wants with a plan: the mode in which it is carried out, or nothing to go on planning.
-priv fn ask_about_plan(theme: Theme) -> Option<Mode> needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty } {
+priv fn ask_about_plan(theme: Theme) -> Option<Mode> needs { Stop, std.sys.Stdio, std.sys.Fs, std.sys.Tty } {
     if !is_somebody_there() { return .None }
     let names = ["carry it out, and change files freely", "carry it out, and ask for each change", "not yet"]
-    let menu = Menu.with_letters(names, ["f", "a", "n"])
-    let hint = "arrows and Enter, or f, a, n"
-    let number = choose(theme, "plan?", hint, move menu) ?? 2
+    // No letters here: somebody may just begin to write, and that is no answer.
+    let menu = Menu.with_abouts(names, ["", "", ""])
+    menu.mark_last()
+    let number = choose(theme, "plan?", "arrows and Enter", move menu) ?? 2
     say("${noted(theme, "plan?", names[number])}\n")
     match number {
         0 => .Some(.Edit)

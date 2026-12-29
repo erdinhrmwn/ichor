@@ -23,7 +23,7 @@ priv const REVIEW: str = """
 priv const REVIEWED: str = "(Another agent has reviewed what is different from the last commit. It says:)"
 
 /// Lets an agent look at the differences. What it finds is known to the conversation afterwards.
-priv fn review(mut session: Session, desk: Desk)
+priv fn review(mut session: Session, mut desk: Desk)
     needs {
         Model,
         Person,
@@ -72,7 +72,7 @@ priv fn review(mut session: Session, desk: Desk)
     match ending {
         .Ok(.Answered(words)) => {
             session.hear("$REVIEWED\n\n$words")
-            keep(desk.began, session.record()) ?? ()
+            keep_at(mut desk, session.record()) ?? ()
         }
         .Ok(.Stopped) => say(noted(desk.theme, "stopped", "the review is not finished"))
         .Err(problem) => {

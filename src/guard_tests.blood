@@ -108,3 +108,34 @@ test "without a sandbox a command is a plain one, and the model has nothing to a
         assert fenced_about.contains("internet") && fenced_schema.contains("internet")
     }
 }
+
+test "a link does not lead to what belongs to Git, and the real file is the one that changes" {
+    provide { std.sys.MemFs } {
+        write_files("/project", [".git/config", "docs/a.md", "real.txt"])?
+        std.sys.Fs.symlink("/project/.git", "/project/docs/x")?
+        std.sys.Fs.symlink("/project/real.txt", "/project/link.txt")?
+        assert !may_change("docs/x/config") && !may_change("docs/x/hooks/new") && may_change("docs/a.md")
+        assert place_to_change("/project", "link.txt")? == "/project/real.txt"
+
+        let change = plan_write("/project", WriteArguments { path: "link.txt", text: "new" })?
+        make_change("/project", change)?
+        assert std.sys.Fs.read_text("/project/real.txt")? == "new"
+        assert (try std.sys.Fs.read_link("/project/link.txt")).is_ok()
+    }
+}
+
+test "the name of a secret is known, however it is spelled" {
+    for path in ["CREDENTIALS", "credential\u{17f}", "id_r\u{17f}a", ".ENV", "a/.Env.local"] {
+        assert is_secret(path)
+    }
+    assert !is_secret("sense.txt")
+}
+
+test "on Linux secrets are covered in folders that were built as well" {
+    provide { std.sys.MemFs } {
+        write_files("/project", ["dist/.env", ".venv/x/.env.local", "node_modules/a/.env"])?
+        let words = std.text.join(words_for_linux("/project", "", false), " ")
+        assert words.contains(" /project/dist/.env") && words.contains(" /project/.venv/x/.env.local")
+        assert !words.contains("node_modules/a/.env")
+    }
+}

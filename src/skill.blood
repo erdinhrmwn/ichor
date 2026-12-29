@@ -97,13 +97,17 @@ priv fn skill_list(skills: Vec<Skill>) -> str {
 }
 
 /// A file of a skill. With the main one comes a list of the others.
-priv fn read_skill(skills: Vec<Skill>, given: SkillArguments) -> str
+///
+/// What the person keeps away from agents in their project stays away also when it is in a skill of that.
+priv fn read_skill(project: str, skills: Vec<Skill>, given: SkillArguments) -> str
     needs { std.sys.Fs }
     fails { ToolError }
 {
     for skill in skills {
         if skill.name != given.name { continue }
-        let text = start_of(text_of(place(skill.folder, given.file)?)?, BYTES_AT_ONCE)
+        let path = place(skill.folder, given.file)?
+        if is_below(project, path) { let _ = place(project, path)? }
+        let text = start_of(text_of(path)?, BYTES_AT_ONCE)
         if given.file != "SKILL.md" { return text }
 
         let roots: Vec<std.path.OsPath> = [std.path.OsPath.from_str(skill.folder)]
@@ -117,13 +121,13 @@ priv fn read_skill(skills: Vec<Skill>, given: SkillArguments) -> str
 }
 
 /// What the person asks for with `/name` and maybe more words: the task, and the skill for it.
-priv fn skill_task(skills: Vec<Skill>, line: str) -> Option<(str, str)> needs { std.sys.Fs } {
+priv fn skill_task(project: str, skills: Vec<Skill>, line: str) -> Option<(str, str)> needs { std.sys.Fs } {
     if !line.starts_with("/") { return .None }
     let end = (try line.find(" ")).ok() ?? line.len()
     let name = line[1..end].clone()
     let words = line[end..].trim()
     let given = SkillArguments { name: name.clone() }
-    let text = read_skill(skills, given) catch { ToolError { .. } => return .None }
+    let text = read_skill(project, skills, given) catch { ToolError { .. } => return .None }
     let task = if words.is_empty() { "Use the skill $name." } else { "Use the skill $name: $words" }
     .Some((task, text))
 }

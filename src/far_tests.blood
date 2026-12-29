@@ -69,3 +69,8 @@ test "a refusal says what to do" {
     assert head_in("x\r\n\r\n") is .Some((odd, _)) && odd.status == 0
     assert refusal_of(401, "").contains("headers") && refusal_of(500, "oh") == "status 500: oh"
 }
+
+test "an answer without a first line is none" {
+    let _ = head_in("HTTP/1.1 101 X\r\n\r\n\r\n\r\n")
+    assert head_in("\r\n\r\n") is .Some((head, _)) && head.status == 0
+}

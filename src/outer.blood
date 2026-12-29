@@ -120,7 +120,7 @@ priv fn filled_in(text: str) -> str needs { std.sys.Env } {
         if end == text.len() { return "$out${text[start..]}" }
         let name = text[start + NAME_START.len()..end].clone()
         // The key for the server of models is for that one alone.
-        if !name.starts_with("ICHOR_") { out.push(std.sys.Env.var(name) ?? "") }
+        if !std.text.upper(name).starts_with("ICHOR_") { out.push(std.sys.Env.var(name) ?? "") }
         at = end + 1
         continue()
     }

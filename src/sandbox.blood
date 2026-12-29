@@ -25,6 +25,11 @@ priv const SECRET_PLACES: [str; 8] = [
     ".ssh", ".aws", ".gnupg", ".config/gh", ".netrc", ".npmrc", "Library/Keychains", ".local/share/keyrings"
 ]
 
+/// In the folder of Git: what makes it run programs, or take its settings from somewhere else.
+priv const GIT_ORDERS: [str; 5] = ["hooks", "config", "config.worktree", "info", REDIRECT]
+/// Only the folders of worktrees have this file. In others it would lead Git to settings of somebody else.
+priv const REDIRECT: str = "commondir"
+
 /// Whether this system has a sandbox for commands.
 priv fn has_sandbox() -> bool { !(std.os.target() is .Windows) }
 
@@ -56,6 +61,15 @@ priv fn command_of(words: Vec<str>) -> std.sys.Command {
     command
 }
 
+/// Takes away what a command may have left to lead Git astray. On Linux nothing can cover a file that is not
+/// there yet, so it is done after the command.
+priv fn straighten_git(folder: str, fence: Fence) needs { std.sys.Fs } {
+    if fence == .Open { return }
+    let git = "$folder/.git"
+    // Where `.git` is a file, the folder of Git is outside of the project, and no command could write there.
+    if (try std.sys.Fs.list(git)).is_ok() { std.sys.Fs.remove("$git/$REDIRECT") ?? () }
+}
+
 /// What macOS lets a command do: read what is not secret, write in the project and where programs keep what
 /// they can make again, and reach the internet only when the person allowed that.
 priv fn rules_for_macos(folder: str, home: str, internet: bool) -> str {
@@ -72,6 +86,12 @@ priv fn rules_for_macos(folder: str, home: str, internet: bool) -> str {
     }
     for path in writable { rules.push("(allow file-write* (subpath ${quoted(path)}))") }
     for path in hidden { rules.push("(deny file-read* file-write* (subpath ${quoted(path)}))") }
+    // Git runs what these name, and does so outside of the sandbox later.
+    for name in GIT_ORDERS {
+        rules.push("(deny file-write* (subpath ${quoted("$folder/.git/$name")}))")
+        rules.push("(deny file-write* (literal ${quoted("$folder/.git/$name.lock")}))")
+    }
+    rules.push("(deny file-write* (literal ${quoted("$folder/.git")}))")
     rules.push("(deny file-read* file-write* (regex #\"/\\.env(\\.[^/]*)?$\"))")
     rules.push("(allow file-read* (regex #\"/\\.env\\.(example|sample)$\"))")
     // Another program that is started or steered this way would not be in the sandbox.
@@ -120,6 +140,18 @@ priv fn words_for_linux(folder: str, home: str, internet: bool) -> Vec<str> need
         }
     }
     bind(mut out, "--bind", folder, folder)
+    let git = "$folder/.git"
+    if (try std.sys.Fs.list(git)).is_ok() {
+        // As a mount of its own it cannot be moved away and made anew.
+        bind(mut out, "--bind", git, git)
+        for name in GIT_ORDERS {
+            let path = "$git/$name"
+            if std.sys.Fs.exists(path) ?? false { bind(mut out, "--ro-bind", path, path) }
+        }
+        if !(std.sys.Fs.exists("$git/hooks") ?? false) {
+            for word in ["--tmpfs", "$git/hooks"] { out.push(word.clone()) }
+        }
+    }
 
     let hidden = secret_files_below(folder)
     if !home.is_empty() {
@@ -154,8 +186,8 @@ priv fn secret_files_below(folder: str) -> Vec<str> needs { std.sys.Fs } {
     for entry in std.sys.Fs.list(folder) ?? [] {
         let path = "$folder/${entry.name}"
         if entry.kind == .Dir {
-            let is_source = !NOT_SOURCE.any({ name => name == entry.name })
-            if is_source {
+            // Those have tens of thousands of files, and none that somebody keeps a secret in.
+            if entry.name != "node_modules" && entry.name != ".git" {
                 for file in secret_files_below(path) { out.push(file.clone()) }
             }
         } else if entry.name.starts_with(".env") && is_secret(path) {

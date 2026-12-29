@@ -60,7 +60,17 @@ pub fn Project.allows(p: Project, command: str, fence: Fence) -> bool {
     let commands = if fence == .Open { p.open_commands.clone() } else { p.commands.clone() }
     let checks = p.checks_in(fence)
     if commands.contains(command) || checks.contains(command) { return true }
-    is_simple(command) && checks.any({ check => command.starts_with("$check ") })
+    checks.any({ check => command.starts_with("$check ") && only_narrows(check, command[check.len()..]) })
+}
+
+/// Programs for which more words are more things to do, and not the names of tests.
+priv const RUNNERS_OF_TARGETS: [str; 7] = ["make", "gmake", "just", "task", "rake", "ninja", "mage"]
+
+/// Whether the words after a check only say which of the tests are to run. Options could name programs.
+priv fn only_narrows(check: str, more: str) -> bool {
+    let program = check.trim().split(" ")[0].clone()
+    if RUNNERS_OF_TARGETS.any({ one => one == program || program.ends_with("/$one") }) { return false }
+    is_simple(more) && !more.contains("=") && !more.split(" ").any({ word => word.starts_with("-") })
 }
 
 /// The checks that run after changes.
@@ -99,7 +109,7 @@ priv fn is_simple(command: str) -> bool {
 
 /// Lets the person take back what they have allowed here.
 priv fn change_permissions(theme: Theme, mut project: Project)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty }
+    needs { Stop, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty }
 {
     loop () {
         let names: Vec<str> = []

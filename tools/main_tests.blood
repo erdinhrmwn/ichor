@@ -47,3 +47,33 @@ test "package managers are told where each file is, and what it has to be" {
     assert files[0].1.contains("InstallerSha256: ABAB") && files[2].1.ends_with("ManifestVersion: 1.28.0\n")
     assert (try formula("1.2.3", "")).is_err()
 }
+
+/// Whether the installer takes a download, when this stands in the list of digests.
+priv fn is_taken(folder: str, digests: str) -> bool
+    needs { std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError }
+{
+    std.sys.write_text("$folder/SHA256SUMS", digests)?
+    // Only this function of it: all of it would install something.
+    let line = r#"eval "$(sed -n '/^is_whole()/,/^}/p' ../install.sh)"; cd "$1" && is_whole a.tar.gz"#
+    let command = std.sys.command("/bin/sh")
+    for word in ["-c", line, "sh", folder.clone()] { std.sys.arg(mut command, word) }
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(command)
+    ran.is_some()
+}
+
+test "the installer takes nothing without its digest" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let folder = "/tmp/ichor-sums-${std.sys.Process.pid()}"
+        std.sys.Fs.make_dir_all(folder)?
+        defer std.sys.Fs.remove_tree(folder) ?? ()
+        std.sys.write_text("$folder/a.tar.gz", "hi")?
+        // The digest of these two letters.
+        let right = "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4"
+        assert is_taken(folder, "$right  a.tar.gz\n")?
+        for wrong in ["", "\n", "$right  b.tar.gz\n", "${right.replace("8", "9")}  a.tar.gz\n"] {
+            assert !is_taken(folder, wrong)?
+        }
+    }
+}

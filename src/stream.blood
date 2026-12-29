@@ -36,6 +36,9 @@ priv struct Draft {
     numbers: Vec<u64> = []
     usage: Usage = Usage {}
     is_whole: bool = false
+    is_cut: bool = false
+    is_filtered: bool = false
+    thoughts: str = ""
 }
 
 /// Whether this is a stream of events and not one answer.
@@ -77,26 +80,34 @@ priv fn reply_in_stream(body: str) -> Reply fails { ModelError } {
         draft.add(piece)
     }
     if !draft.is_whole { fail .Lost(BROKE_OFF) }
+    if draft.is_filtered { fail .Garbled(BY_FILTER.clone()) }
 
     let message = Message { role: .Assistant }
     if !draft.words.is_empty() { message.content = .Some(draft.words.clone()) }
     if !draft.calls.is_empty() { message.tool_calls = .Some(draft.calls.clone()) }
-    Reply { message, usage: draft.usage }
+    if !draft.thoughts.is_empty() { message.reasoning_content = .Some(draft.thoughts.clone()) }
+    Reply { message, usage: draft.usage, is_cut: draft.is_cut }
 }
 
 priv fn Draft.add(mut d: Draft, piece: Piece) {
     if piece.usage is .Some(told) { d.usage = told.usage() }
     let choices = piece.choices.clone() ?? []
     if choices.is_empty() { return }
-    if choices[0].finish_reason.is_some() { d.is_whole = true }
+    if choices[0].finish_reason is .Some(reason) {
+        d.is_whole = true
+        d.is_cut = reason == CUT_OFF
+        d.is_filtered = reason == FILTERED
+    }
     let .Some(delta) = choices[0].delta.clone() else { return }
     d.words.push(delta.content.clone() ?? "")
+    if delta.reasoning_content is .Some(value) { d.thoughts.push(value.as_str() ?? "") }
     for call in delta.tool_calls.clone() ?? [] { d.add_call(call) }
 }
 
 priv fn Draft.add_call(mut d: Draft, piece: CallPiece) {
     let id = piece.id.clone() ?? ""
-    let at = d.place_of(piece.index, id)
+    let is_named = piece.function is .Some(told) && !(told.name.clone() ?? "").is_empty()
+    let at = d.place_of(piece.index, id, is_named)
     if at == d.calls.len() {
         d.calls.push(ToolCall { id: id.clone(), function: FunctionCall { name: "", arguments: "" } })
         d.numbers.push(piece.index ?? at)
@@ -108,11 +119,15 @@ priv fn Draft.add_call(mut d: Draft, piece: CallPiece) {
 }
 
 /// Which call a piece belongs to: by its number, or else by its id. Without both it is the last one.
-priv fn Draft.place_of(d: Draft, number: Option<u64>, id: str) -> u64 {
+///
+/// Some servers give every call the same number. One with a name and another id is a new one then.
+priv fn Draft.place_of(d: Draft, number: Option<u64>, id: str, is_named: bool) -> u64 {
     let count = d.calls.len()
     if number is .Some(wanted) {
-        for i in 0..count {
-            if d.numbers[i] == wanted { return i }
+        for back in 1..=count {
+            let i = count - back
+            if d.numbers[i] != wanted { continue }
+            return if is_named && !id.is_empty() && d.calls[i].id != id { count } else { i }
         }
         return count
     }

@@ -11,9 +11,10 @@ priv const EXAMPLE: str = "https://api.example.com/v1"
 priv const ONLY_MINE: u32 = 384
 
 /// The server to talk to. A person at a terminal enters it now when there is none. Nothing comes back when
-/// there is nothing to work with, which was told.
-priv fn server_to_use(theme: Theme, may_ask: bool) -> Option<Server>
+/// there is nothing to work with, which was told. Another Ichor may have told the key that it was given.
+priv fn server_to_use(theme: Theme, may_ask: bool, told: str) -> Option<Server>
     needs {
+        std.sys.Poll,
         std.sys.Fs,
         std.sys.Env,
         std.sys.Stdio,
@@ -30,7 +31,7 @@ priv fn server_to_use(theme: Theme, may_ask: bool) -> Option<Server>
         let _ = complain("no server is set up: run ichor setup, or set $URL_SETTING")
         return .None
     }
-    let key = setting(KEY_SETTING)
+    let key = if told.is_empty() { setting(KEY_SETTING) } else { told }
     if key.is_empty() { key = kept_key(place_of(url)) }
     match try Server.new(url, key) {
         .Ok(server) => .Some(server)
@@ -48,6 +49,7 @@ priv fn server_to_use(theme: Theme, may_ask: bool) -> Option<Server>
 /// Asks for the server and its key, tries them, and keeps them.
 priv fn set_up(theme: Theme) -> Option<Server>
     needs {
+        std.sys.Poll,
         std.sys.Fs,
         std.sys.Env,
         std.sys.Stdio,
@@ -61,6 +63,27 @@ priv fn set_up(theme: Theme) -> Option<Server>
         let _ = complain("setup asks questions, so run it at a terminal")
         return .None
     }
+    try {
+        provide { Stop.AtCtrlC } { ask_and_keep(theme) }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let _ = complain("cannot listen for Ctrl-C: $kind")
+            .None
+        }
+    }
+}
+
+priv fn ask_and_keep(theme: Theme) -> Option<Server>
+    needs {
+        Stop,
+        std.sys.Fs,
+        std.sys.Env,
+        std.sys.Stdio,
+        std.sys.Tty,
+        std.sys.Process,
+        std.sys.Clock,
+    }
+{
     let about = "Any server that is compatible with OpenAI. Both stay here, in a file only you can read."
     say("\n${card_top(theme, "setup", "where your model is")}${card_body(theme, [about], screen_width())}")
     say(card_end(theme, ""))
@@ -105,7 +128,7 @@ priv fn is_overruled(server: Server) -> bool needs { std.sys.Env } {
 
 /// Asks until the answers can be a server. Nothing when the person leaves.
 priv fn ask_for_server(theme: Theme, mut endpoint: str) -> Option<Server>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty }
+    needs { Stop, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty }
 {
     loop () {
         let .Some(url) = ask_line(theme, "server", EXAMPLE, endpoint, false) else { return .None }
@@ -142,35 +165,25 @@ priv fn why_wrong(problem: SettingError) -> str {
 /// How many models the server has, which it only tells when the key is right.
 priv fn models_of(theme: Theme, server: Server) -> u64
     needs {
+        Stop,
         std.sys.Fs,
         std.sys.Env,
         std.sys.Stdio,
         std.sys.Tty,
         std.sys.Process,
-        std.sys.Signals,
         std.sys.Clock,
     }
     fails { ModelError }
 {
-    try {
-        provide {
-            Stop.AtCtrlC,
-            Keys.Nobody,
-            Person.AtTerminal(theme.clone(), "/"),
-            Model.Live(server.clone()),
-        } {
-            Model.offers()?.len()
-        }
-    } catch {
-        std.sys.IoError { kind, .. } => fail .Unreachable("cannot listen for Ctrl-C: $kind")
-        _ => ?
+    provide { Keys.Nobody, Person.AtTerminal(theme.clone(), "/"), Model.Live(server.clone()) } {
+        Model.offers()?.len()
     }
 }
 
 /// One line that the person writes or pastes. A hidden one shows only how long it is. Nothing when they
 /// leave.
 priv fn ask_line(theme: Theme, name: str, hint: str, start: str, is_hidden: bool) -> Option<str>
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty }
+    needs { Stop, std.sys.Fs, std.sys.Stdio, std.sys.Tty }
 {
     let keyboard = Keyboard.open() catch { std.sys.IoError { .. } => return .None }
     let editor = Editor.new([], "")
@@ -178,7 +191,7 @@ priv fn ask_line(theme: Theme, name: str, hint: str, start: str, is_hidden: bool
     let answer: Option<str> = .None
     loop () {
         say(line_to_write(theme, name, hint, editor, is_hidden, screen_width()))
-        let key = read_key() ?? .Leave
+        let .Some(key) = read_key() else { break }
         let is_empty = editor.text.is_empty()
         if key == .Enter {
             answer = .Some(one_line(editor.text))
@@ -207,7 +220,7 @@ priv fn line_to_write(theme: Theme, name: str, hint: str, editor: Editor, is_hid
     let room = std.num.max(width, MARGIN + 12) - MARGIN - 1
     let before = visible(one_line(text[0..editor.at]))
     let first: u64 = 0
-    while width_of(before[first..]) > room { first = before.floor_char_boundary(first) + 1 }
+    while width_of(before[first..]) > room { first = std.text.next_grapheme(before, first) }
     let after = visible(one_line(text[editor.at..]))
     let rest = fitting(after, room - width_of(before[first..]))
     "$title${before[first..]}\x1b7$rest\x1b8"
@@ -261,7 +274,7 @@ priv fn keep_server(server: Server, endpoint: str) -> bool needs { std.sys.Fs, s
     lines.push("$URL_SETTING=$endpoint")
     if !server.key.is_empty() { lines.push("$KEY_SETTING=${server.key}") }
     try {
-        std.sys.Fs.make_dir_all(folder_of(file) ?? ".")?
+        make_own_folder(folder_of(file) ?? ".")?
         write_only_mine(file, "${std.text.join(lines, "\n")}\n")?
         true
     } catch {

@@ -57,6 +57,7 @@ test "the sandbox of this system holds" {
             }
             let web = "curl -sS -m 4 https://example.com -o page || echo refused"
             assert told_by(home, web)?.contains("refused")
+            git_is_safe(home)?
             if std.os.target() is .Linux { linux_holds(home)? }
         }
     }
@@ -73,4 +74,23 @@ priv fn linux_holds(home: str)
     let _ = told_by(home, "(sleep 2; echo late > late.txt) & echo started")?
     let _ = told_by(home, "sleep 3")?
     assert !(std.sys.Fs.exists("$home/project/late.txt") ?? true)
+}
+
+/// Commits work in the sandbox, but nothing that Git would run outside of it later.
+priv fn git_is_safe(home: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
+    fails { ToolError }
+{
+    let who = "git config user.name a; git config user.email a@example.com; git config commit.gpgsign false"
+    let _ = run_fenced("$home/project", "git init -q; mkdir -p .git/hooks; $who", .Open)?
+    let before = std.sys.Fs.read_text("$home/project/.git/config") ?? ""
+    let ways = [
+        "git config core.fsmonitor ./x", "echo x >> .git/config", "echo x > .git/hooks/pre-commit"
+        "mv .git old", "rm -rf .git/hooks", "mkdir evil; echo ../evil > .git/commondir"
+    ]
+    for way in ways { let _ = told_by(home, way)? }
+    assert (std.sys.Fs.read_text("$home/project/.git/config") ?? "") == before && !before.is_empty()
+    assert !is_there("$home/project/.git/hooks/pre-commit") && !is_there("$home/project/old")
+    assert !is_there("$home/project/.git/commondir")
+    assert told_by(home, "git add a.txt && git commit -qm x && git log --oneline")?.ends_with(" x")
 }

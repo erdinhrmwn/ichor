@@ -44,3 +44,36 @@ test "server and key are kept in one file for the person, and other lines of it 
         assert !std.sys.Fs.read_text(env_file())?.contains("cret")
     }
 }
+
+test "a long text of any script fits into one line" {
+    for part in ["Für die Übersicht würde ich", "漢字かな", "👩‍👩‍👧"] {
+        let text = part.repeat(20)
+        let editor = Editor.new([], "")
+        editor.show(text)
+        for width in 1..60 {
+            assert !line_to_write(Theme.none(), "server", "", editor, false, width).is_empty()
+        }
+    }
+}
+
+test "nobody else can look into the folder of Ichor" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Clock.Test } {
+        let home = "/tmp/ichor-home-${std.sys.Process.pid()}"
+        std.sys.Fs.make_dir_all(home)?
+        defer std.sys.Fs.remove_tree(home) ?? ()
+        std.sys.Env.Test.set("HOME", home)
+        make_own_folder("$home/.config/ichor/projects")?
+        assert std.sys.Fs.stat("$home/.config/ichor")?.mode.to_u32() % 512 == ONLY_MY_FOLDER
+        // One that an earlier version has made is closed as well.
+        std.sys.Env.Test.set("HOME", "$home/old")
+        std.sys.Fs.make_dir_all("$home/old/.config/ichor")?
+        assert std.sys.Fs.stat("$home/old/.config/ichor")?.mode.to_u32() % 512 != ONLY_MY_FOLDER
+        provide { std.os.Libc } { close_own_folder() }
+        assert std.sys.Fs.stat("$home/old/.config/ichor")?.mode.to_u32() % 512 == ONLY_MY_FOLDER
+
+        let only_my_file: u32 = 384
+        write_only_mine("$home/.config/ichor/pasted.png", "")?
+        assert std.sys.Fs.stat("$home/.config/ichor/pasted.png")?.mode.to_u32() % 512 == only_my_file
+    }
+}

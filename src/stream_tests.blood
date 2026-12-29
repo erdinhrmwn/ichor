@@ -76,3 +76,36 @@ test "an answer that breaks off or fails on the way is refused" {
     let refused = "${half}data: {\"error\":{\"message\":\"not allowed\"}}\n\n"
     assert (try reply_in(refused)).err() == .Some(.Garbled("not allowed"))
 }
+
+/// An answer that ends for this reason.
+priv fn ended(reason: str, delta: str) -> str {
+    "${piece_of(delta)}data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"$reason\"}]}\n\n"
+}
+
+test "an answer that the server cut off or took away is no whole one" {
+    assert reply_in(ended("length", "{\"content\":\"Hal\"}"))?.is_cut
+    assert !reply_in(ended("stop", "{\"content\":\"All\"}"))?.is_cut
+    assert (try reply_in(ended("content_filter", "{\"content\":\"x\"}"))).is_err()
+    let whole = "{\"choices\":[{\"message\":{\"content\":\"Hal\"},\"finish_reason\":\"length\"}]}"
+    assert reply_in(whole)?.is_cut
+}
+
+test "what the model thought goes back to servers that sent it" {
+    let start = piece_of("{\"reasoning_content\":\"Look \"}")
+    let parts = "$start${piece_of("{\"reasoning_content\":\"first\"}")}"
+    let reply = reply_in("$parts${piece_of("{\"content\":\"Hi\"}")}$END")?
+    assert reply.message.reasoning_content == .Some("Look first")
+    let messages: Vec<Message> = [reply.message.clone(), Message { role: .Assistant }]
+    let body = body_of(Request { model: "m", messages, tools: [] }, true)
+    assert body.contains("\"reasoning_content\":\"Look first\"") && !body.contains("null")
+    assert reply_in("${piece_of("{\"content\":\"Hi\"}")}$END")?.message.reasoning_content.is_none()
+}
+
+test "calls with the same number and other ids are several" {
+    let calls = calls_in([
+        "{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{}\"}}"
+        "{\"index\":0,\"id\":\"b\",\"function\":{\"name\":\"search\",\"arguments\":\"{\"}}"
+        "{\"index\":0,\"function\":{\"arguments\":\"}\"}}"
+    ])?
+    assert calls.len() == 2 && calls[1].function.name == "search" && calls[1].function.arguments == "{}"
+}

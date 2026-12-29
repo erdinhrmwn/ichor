@@ -48,3 +48,12 @@ test "of a repository the files are found that belong to it" {
         assert files_below(folder, "dist")? == ["dist/built.js"]
     }
 }
+
+test "a search says which files were too large for it" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        write_files("/project", ["small.txt"])?
+        std.sys.write_text("/project/large.txt", "needle ".repeat(300_000))?
+        let found = search("/project", SearchArguments { pattern: "needle" })?
+        assert found.starts_with("(nothing found)") && found.ends_with("too large: large.txt)")
+    }
+}

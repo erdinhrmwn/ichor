@@ -137,8 +137,9 @@ priv fn get_page(address: Address) -> Got needs { std.sys.Process, Person, Stop 
     // Without the settings of the person, which can hold keys for some servers.
     for word in ["--disable", "--config", "-"] { std.sys.arg(mut command, word) }
     command.stderr = .Capture
-    let talked = talk_to(command, std.text.join(orders, "\n"), false) catch {
+    let talked = talk_to(command, std.text.join(orders, "\n"), false, 2 * LARGEST_PAGE) catch {
         std.sys.IoError { kind, .. } => fail ToolError { why: "curl did not run: $kind" }
+        TooLarge { .. } => fail ToolError { why: "the page is too large" }
     }
     let .Some((answer, end)) = talked else { fail ToolError { why: "the person stopped it" } }
     if !(end.status is .Code(0)) { fail ToolError { why: start_of(end.stderr.trim(), GLIMPSE) } }

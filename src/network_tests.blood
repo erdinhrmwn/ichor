@@ -125,3 +125,21 @@ test "a server that stays away is given up after a minute" {
         assert words is .Err(.Lost(_)) && waited >= 60 && waited < 70
     }
 }
+
+test "a program that writes without an end is stopped" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemProcess, Person.Willing, Stop.Never } {
+        let is_stopped = false
+        let _ = talk_to(std.sys.command("/usr/bin/yes"), "", false, 100_000) catch {
+            TooLarge { .. } => {
+                is_stopped = true
+                .None
+            }
+            std.sys.IoError { .. } => .None
+        }
+        assert is_stopped
+        let echo = std.sys.command("/bin/cat")
+        let .Some((text, _)) = talk_to(echo, "short", false, 100_000)? else { assert false }
+        assert text == "short"
+    }
+}

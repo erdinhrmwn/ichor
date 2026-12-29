@@ -4,7 +4,7 @@ namespace ichor
 /// Lets the person go back to just before one of their tasks. Returns the words of that task, so that they
 /// can write it in another way.
 priv fn rewind(mut session: Session, mut desk: Desk) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty, std.sys.Clock }
+    needs { Stop, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty, std.sys.Clock }
 {
     let turns = session.past_turns()
     // The latest first. Tasks that were kept by older versions have no words.
@@ -28,11 +28,11 @@ priv fn rewind(mut session: Session, mut desk: Desk) -> str
     let .Some(what) = ask_what_to_rewind(desk.theme, turns, number) else { return "" }
     if what != .Files {
         // What is left behind stays in /resume.
-        keep(desk.began, session.record()) ?? ()
-        desk.began = name_for_now()
+        keep_at(mut desk, session.record()) ?? ()
+        desk.rename(name_for_now())
     }
     let undone = session.rewind(number, what)
-    keep(desk.began, session.record()) ?? ()
+    keep_at(mut desk, session.record()) ?? ()
     say("\n")
     tell_undone(desk.theme, undone)
     if what == .Files { return "" }
@@ -54,7 +54,7 @@ priv fn about_turn(turns: Vec<Turn>, number: u64) -> str {
 
 /// What to go back with, as far as there is a choice.
 priv fn ask_what_to_rewind(theme: Theme, turns: Vec<Turn>, number: u64) -> Option<Rewind>
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty }
+    needs { Stop, std.sys.Fs, std.sys.Stdio, std.sys.Tty }
 {
     let has_changes = turns[number..].any({ turn => !turn.changes.is_empty() })
     let has_words = turns[number].at.is_some()
@@ -84,20 +84,20 @@ priv fn tell_undone(theme: Theme, undone: Vec<Undone>) needs { std.sys.Stdio } {
 
 /// Goes on in a copy of the conversation. The one until now stays as it is.
 priv fn fork(session: Session, mut desk: Desk)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock }
 {
     if session.length() == 0 {
         let _ = complain("nothing was said yet")
         return
     }
-    keep(desk.began, session.record()) ?? ()
-    desk.began = name_for_now()
-    keep(desk.began, session.record()) ?? ()
+    keep_at(mut desk, session.record()) ?? ()
+    desk.rename(name_for_now())
+    keep_at(mut desk, session.record()) ?? ()
     say("\n${noted(desk.theme, "fork", "this is a copy now, and /resume has the one until here")}")
 }
 
 /// Writes the conversation into a file of the project.
-priv fn export(session: Session, desk: Desk) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
+priv fn export(session: Session, desk: Desk) needs { Stop, std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
     if session.length() == 0 {
         let _ = complain("nothing was said yet")
         return
@@ -109,7 +109,7 @@ priv fn export(session: Session, desk: Desk) needs { std.sys.Fs, std.sys.Stdio, 
     try {
         let path = place_to_change(desk.folder, name)?
         if is_there(path) { fail ToolError { why: "$name is there already" } }
-        make_change(Change { path, before: .None, after: as_markdown(session.record()) })?
+        make_change(desk.folder, Change { path, before: .None, after: as_markdown(session.record()) })?
         say(noted(desk.theme, "export", name))
     } catch {
         ToolError { why } => {

@@ -78,3 +78,19 @@ test "a link shows where it leads" {
     assert bare("See [the docs](https://a.example/x).", 60) == "See the docs (https://a.example/x)."
     assert bare("[`src/a.ts`](src/a.ts) and [x] and a[0]", 60) == "src/a.ts and [x] and a[0]"
 }
+
+test "code in one line is no beginning of a block, and code keeps every line" {
+    let shown = bare("Run\n\n```npm test```\n\nand **go on**.\n", 80)
+    assert shown.contains("npm test") && shown.contains("and go on.")
+    assert bare("```\n<next>a</next>\n```\n", 80).contains("<next>a</next>")
+    assert without_next("```\n<next>a</next>\n```\n<next>b</next>").contains("a</next>")
+    assert !without_next("x\n<next>b</next>").contains("next")
+}
+
+test "words in code at the very end are there" {
+    assert bare("a\n\n```npm```", 80).contains("npm")
+    assert bare("a\n\n```**w7q```", 80).contains("w7q")
+    assert bare("a``b\n\n```c1```", 80).contains("c1")
+    let odd = "w0q- w1qw2q``w3qw4q*w5q](|w6q- <# \n\n```**w7q```"
+    assert bare(odd, 20).contains("w7q") && is_same_slowly(odd, 20)
+}

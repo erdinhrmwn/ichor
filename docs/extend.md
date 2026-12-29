@@ -18,7 +18,7 @@ These files are advice. They cannot give Ichor any permission.
 
 ## Keep files away
 
-Name files in `.ichorignore`, in the folder where you start Ichor, and no tool of Ichor lists, shows or changes them. It is written like a `.gitignore`:
+Name files in `.ichorignore`, in the folder where you start Ichor, and no tool of Ichor lists, shows or changes them, also not through a link or a skill of the project. It is written like a `.gitignore`:
 
 ```text
 customers/

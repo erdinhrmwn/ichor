@@ -42,13 +42,46 @@ priv struct Kept { began: str, record: Record }
 /// A name for a conversation that begins now.
 priv fn name_for_now() -> str needs { std.sys.Clock } { "${std.time.wall_ns()}" }
 
-priv fn keep(began: str, record: Record) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+priv fn keep(began: str, record: Record)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { std.sys.IoError }
+{
     let folder = records_folder(record.folder)
-    std.sys.Fs.make_dir_all(folder)?
+    make_own_folder(folder)?
     // Written beside it first, so that a full disk does not cost what was kept before.
     let file = "$folder/$began.json"
-    std.sys.write_text("$file.new", std.json.encode(record))?
-    std.sys.Fs.rename("$file.new", file)?
+    let new = "$file.${own_number()}.new"
+    std.sys.write_text(new, std.json.encode(record))?
+    std.sys.Fs.rename(new, file)?
+}
+
+/// Keeps the conversation of a desk. When another Ichor has gone on with the same one meanwhile, this one
+/// gets a name of its own, so that neither is lost.
+priv fn keep_at(mut desk: Desk, record: Record)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process }
+    fails { std.sys.IoError }
+{
+    let now = written_at(record.folder, desk.began)
+    let is_ours = now.is_none() || desk.kept_at.is_none() || now == desk.kept_at
+    // An editor knows the conversation by its name.
+    if !is_ours && !desk.is_for_program {
+        desk.rename(name_for_now())
+        say(noted(desk.theme, "resume", "another Ichor goes on with this too, so this is a copy now"))
+    }
+    keep(desk.began, record)?
+    desk.kept_at = written_at(record.folder, desk.began)
+}
+
+/// When a conversation was written last.
+priv fn written_at(folder: str, began: str) -> Option<i64> needs { std.sys.Fs, std.sys.Env } {
+    let about = (try std.sys.Fs.stat("${records_folder(folder)}/$began.json")).ok()
+    if about is .Some(known) { .Some(known.modified.ns) } else { .None }
+}
+
+/// From now on it is another conversation.
+pub fn Desk.rename(mut d: Desk, began: str) {
+    d.began = began.clone()
+    d.kept_at = .None
 }
 
 /// What is kept of this folder, the latest first. Files that cannot be read are left out.

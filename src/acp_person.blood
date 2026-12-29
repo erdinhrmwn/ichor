@@ -31,11 +31,12 @@ pub layer Person.InEditor(number: u64, move id: str, move folder: str): Person
         if verdict == .No || verdict == .NoInProject || verdict == .Stop { return verdict }
         std.sync.Mutex.with(telling) { mut t => update_call(id, t.open, "in_progress", []) }
         if question is .Change(_) && verdict == .YesFromNowOn {
-            let wishes = Client.wishes()
-            wishes.mode = .Edit
-            Client.wish(wishes)
-            let what = Fields {}.word("sessionUpdate", "current_mode_update")
-            tell_client(id, what.word("currentModeId", wishes.mode.id()).done())
+            if Client.choose("mode", Mode.Edit.id()) is .Some((wishes, offers)) {
+                let what = Fields {}.word("sessionUpdate", "current_mode_update")
+                tell_client(id, what.word("currentModeId", wishes.mode.id()).done())
+                let all = Fields {}.word("sessionUpdate", "config_option_update")
+                tell_client(id, all.with("configOptions", options_of(wishes, offers)).done())
+            }
         }
         verdict
     }

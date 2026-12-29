@@ -3,7 +3,10 @@ Package {
     version: "1.0.0"
     entry: "ichor.main"
     // For consoles of Windows: a call that turns on the colours, and three that look whether a key was pressed.
-    ffi: Ffi { symbols: ["GetStdHandle", "PeekConsoleInputW", "ReadConsoleInputW"] }
+    // The others take the key for the server out of the environment.
+    ffi: Ffi {
+        symbols: ["GetStdHandle", "PeekConsoleInputW", "ReadConsoleInputW", "getenv", "memset", "strlen"]
+    }
     deps: [
         // It offers its functions to programs in C as well, which is what these rights are for. No C is in it.
         Dep {

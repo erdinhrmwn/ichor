@@ -24,7 +24,7 @@ priv fn settings() -> Settings needs { std.sys.Fs, std.sys.Env } {
 priv fn settings_file() -> str needs { std.sys.Env } { "${home()}/.config/ichor/settings.json" }
 
 /// Lets the person switch things until they leave.
-priv fn change_settings(theme: Theme) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty } {
+priv fn change_settings(theme: Theme) needs { Stop, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty } {
     loop () {
         let now = settings()
         let thinking = if now.shows_thoughts { "shown, where the server sends it" } else { "hidden" }
@@ -69,7 +69,7 @@ priv fn change_settings(theme: Theme) needs { std.sys.Fs, std.sys.Env, std.sys.S
 
 /// Lets the person choose how much the model thinks, for this session and later ones.
 priv fn choose_effort(theme: Theme, now: Effort) -> Effort
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty }
+    needs { Stop, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty }
 {
     let all: [Effort; 4] = [.Usual, .Low, .Medium, .High]
     let names: Vec<str> = ["usual", "low", "medium", "high"]

@@ -9,9 +9,11 @@ priv fn image_from_clipboard() -> Option<str>
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
 {
     let folder = "${home()}/.config/ichor/pasted"
-    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => return .None }
+    make_own_folder(folder) catch { std.sys.IoError { .. } => return .None }
     forget_old_images(folder)
     let file = "$folder/${name_for_now()}.png"
+    // Made here already, so that nobody else can read it. The program only fills it.
+    if !(std.os.target() is .Windows) { write_only_mine(file, "") ?? () }
     let words = words_for_clipboard(file)
     let command = std.sys.command(words[0])
     for word in words[1..] { std.sys.arg(mut command, word) }

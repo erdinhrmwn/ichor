@@ -61,6 +61,12 @@ pub enum SettingError { Missing(str), Wrong { name: str, why: str } }
 /// The routes that all these servers share.
 priv const CHAT: str = "/chat/completions"
 priv const MODELS: str = "/models"
+/// A server said more than anybody wants to keep.
+@derive(Copy)
+priv struct TooLarge {}
+
+/// No answer of a server is longer.
+priv const LARGEST_ANSWER: u64 = 100_000_000
 /// Seconds that an answer may take. Large ones take minutes.
 priv const PATIENCE: u64 = 600
 /// Seconds to wait before a server is asked again that was busy or out of reach. Together a little more than
@@ -151,6 +157,8 @@ priv struct WireMessage {
     tool_calls: Option<Vec<ToolCall>>
     @std.Json(omit_empty)
     tool_call_id: Option<str>
+    @std.Json(omit_empty)
+    reasoning_content: Option<str>
 }
 
 priv fn on_the_wire(message: Message) -> WireMessage {
@@ -164,7 +172,8 @@ priv fn on_the_wire(message: Message) -> WireMessage {
         content = "[${std.text.join(parts, ",")}]"
     }
     let (tool_calls, tool_call_id) = (message.tool_calls.clone(), message.tool_call_id.clone())
-    WireMessage { role: message.role, content, tool_calls, tool_call_id }
+    let reasoning_content = message.reasoning_content.clone()
+    WireMessage { role: message.role, content, tool_calls, tool_call_id, reasoning_content }
 }
 
 @derive(Copy, std.Json)
@@ -189,7 +198,20 @@ priv struct WireFunction {
 priv struct WireReply { choices: Vec<WireChoice>, usage: Option<WireUsage> }
 
 @derive(std.Json)
-priv struct WireChoice { message: Message }
+priv struct WireChoice { message: WireAnswer, finish_reason: Option<str> }
+
+@derive(std.Json)
+priv struct WireAnswer {
+    content: Option<str>
+    tool_calls: Option<Vec<ToolCall>>
+    // Not every server puts a text there.
+    reasoning_content: Option<std.json.Value>
+}
+
+/// What servers say when a model wrote as much as it may, and when a filter took the answer away.
+priv const CUT_OFF: str = "length"
+priv const FILTERED: str = "content_filter"
+priv const BY_FILTER: str = "a filter of the server has stopped the answer"
 
 @derive(std.Json)
 priv struct WireModels { data: Vec<WireModel> }
@@ -221,7 +243,7 @@ priv fn body_of(request: Request, is_counted: bool) -> str {
         let function = WireFunction { name, description, parameters }
         tools.push(WireTool { kind: "function", function })
     }
-    let messages = [ on_the_wire(message) for message in request.messages ]
+    let messages = [ on_the_wire(message) for message in request.messages if !is_nothing(message) ]
     for tool in request.outer {
         let (name, description, parameters) = (tool.shown.clone(), tool.about.clone(), tool.schema.clone())
         tools.push(WireTool { kind: "function", function: WireFunction { name, description, parameters } })
@@ -230,6 +252,11 @@ priv fn body_of(request: Request, is_counted: bool) -> str {
     if is_counted { stream_options = .Some(WireOptions { include_usage: true }) }
     let (model, reasoning_effort) = (request.model.clone(), request.effort.wish())
     std.json.encode(Wire { model, messages, tools, stream: true, stream_options, reasoning_effort })
+}
+
+/// An answer without words and calls, which servers refuse to see again.
+priv fn is_nothing(message: Message) -> bool {
+    message.role == .Assistant && message.words().is_empty() && message.calls().is_empty()
 }
 
 /// What curl is told. It comes through a pipe, as everybody on this computer can read the arguments of a
@@ -335,8 +362,9 @@ priv fn fetch_once(server: Server, route: str, body: str, is_told: bool) -> str
     // Without the settings of the person, which could send the key elsewhere.
     for word in ["--disable", "--config", "-"] { std.sys.arg(mut command, word) }
     command.stderr = .Capture
-    let talked = talk_to(command, orders_for(server, route, body), is_told) catch {
+    let talked = talk_to(command, orders_for(server, route, body), is_told, LARGEST_ANSWER) catch {
         std.sys.IoError { kind, .. } => fail .Unreachable("curl did not run: $kind")
+        TooLarge { .. } => fail .Garbled("it is far too long")
     }
     let .Some((answer, end)) = talked else { fail .Stopped }
     if !(end.status is .Code(0)) {
@@ -362,9 +390,10 @@ priv fn failure_of(status: std.sys.Exit, why: str) -> ModelError {
 
 /// Runs a program, and may tell the person what it writes while it still does. Nothing comes back when they
 /// stop it.
-priv fn talk_to(command: std.sys.Command, input: str, is_told: bool) -> Option<(str, std.sys.Output)>
+priv fn talk_to(command: std.sys.Command, input: str, is_told: bool, most: u64)
+    -> Option<(str, std.sys.Output)>
     needs { std.sys.Process, Person, Stop }
-    fails { std.sys.IoError }
+    fails { std.sys.IoError, TooLarge }
 {
     let child = std.sys.spawn_stdin(command)?
     // When it ended before it had read everything, it says why itself.
@@ -382,6 +411,11 @@ priv fn talk_to(command: std.sys.Command, input: str, is_told: bool) -> Option<(
             std.sys.IoError { .. } => 0
         }
         is_open = count > 0
+        if all.len() > most {
+            // It may have been small before it was unpacked.
+            std.sys.PipeChild.abort(move child)
+            fail TooLarge {}
+        }
         let end = std.bytes.find_byte(all.view_of(), start, all.len(), '\n')
         while end < all.len() {
             if is_told { speech.hear(std.text.from_utf8_lossy(all.view_of()[start..end])) }
@@ -415,7 +449,12 @@ priv fn reply_in(body: str) -> Reply fails { ModelError } {
     }
     if wire.choices.is_empty() { fail .Garbled("there is no message in it") }
     let usage = if wire.usage is .Some(told) { told.usage() } else { Usage {} }
-    Reply { message: wire.choices[0].message.clone(), usage }
+    let choice = wire.choices[0].clone()
+    if choice.finish_reason == .Some(FILTERED.clone()) { fail .Garbled(BY_FILTER.clone()) }
+    let answer = choice.message.clone()
+    let message = Message { role: .Assistant, content: answer.content, tool_calls: answer.tool_calls }
+    if answer.reasoning_content is .Some(value) { message.reasoning_content = value.as_str() }
+    Reply { message, usage, is_cut: choice.finish_reason == .Some(CUT_OFF.clone()) }
 }
 
 priv fn offers_in(body: str) -> Vec<Offer> fails { ModelError } {
@@ -452,8 +491,9 @@ priv fn is_too_long(problem: ModelError) -> bool {
 }
 
 /// How servers say that a conversation is too long. There is no common way.
-priv const SIGNS_OF_LENGTH: [str; 6] = [
-    "context length", "context window", "context_length", "too long", "too many tokens", "maximum context"
+priv const SIGNS_OF_LENGTH: [str; 8] = [
+    "context length", "context window", "context_length", "context size", "too long", "too many tokens"
+    "maximum context", "number of tokens allowed"
 ]
 
 /// The words of a server about what went wrong.

@@ -28,7 +28,9 @@ name_for_here() {
 # Compares FILE in the current folder with its line in SHA256SUMS.
 is_whole() {
   if command -v sha256sum >/dev/null 2>&1; then check=sha256sum; else check='shasum -a 256'; fi
-  grep "  $1\$" SHA256SUMS | $check -c - >/dev/null 2>&1
+  # Without a line to compare with some of these programs say that all is well.
+  line=$(grep "  $1\$" SHA256SUMS) || return 1
+  printf '%s\n' "$line" | $check -c - >/dev/null 2>&1
 }
 
 # fetch FILE [CURL OPTION...]

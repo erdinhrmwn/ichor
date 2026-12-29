@@ -201,6 +201,7 @@ priv const TALKER_OPTION: str = "--talk"
 /// All that such a program does: reads its order, looks, and reports.
 priv fn work_as_helper() -> u8
     needs {
+        std.sys.Poll,
         std.sys.Fs,
         std.sys.Process,
         std.sys.Env,

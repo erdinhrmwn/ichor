@@ -15,6 +15,8 @@ pub struct Desk {
     pub is_fenced: bool
     /// The name under which the conversation is kept.
     pub began: str
+    /// When this program has written it last.
+    pub kept_at: Option<i64> = .None
     /// Tools of the servers, once these were started.
     pub outer: Option<Vec<OuterTool>> = .None
     /// Servers for tools that an editor named.
@@ -32,6 +34,7 @@ priv fn begin(folder: str, model: Offer, is_fenced: bool) -> Session
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
 {
     let session = Session.new(folder, model.name, ALL_TOOLS)
+    if is_somebody_there() { session.offer_next() }
     session.use_model(model)
     session.is_fenced = is_fenced
     session.project = project_of(folder)
@@ -65,7 +68,14 @@ priv fn talk(mut session: Session, task: str, mut desk: Desk) -> u8
         let status = do_task(mut session, task, "", mut desk)
         // What was written too late for this task is one of its own.
         while status == 0 {
-            let lines = Person.left_over().lines
+            let lines: Vec<str> = []
+            for line in Person.left_over().lines {
+                if !is_for_ichor(line) {
+                    lines.push(line.clone())
+                    continue
+                }
+                let _ = complain("$line was not done: start ichor without a task for commands")
+            }
             if lines.is_empty() { break }
             status = do_task(mut session, std.text.join(lines, "\n"), "", mut desk)
         }
@@ -112,18 +122,25 @@ priv fn talk(mut session: Session, task: str, mut desk: Desk) -> u8
         match command_named(line) {
             .Some(.Exit) => return status
             .Some(command) => do_command(command, mut session, mut desk)
-            .None => if skill_task(session.skills, line) is .Some((words, skill)) {
+            .None => if skill_task(desk.folder, session.skills, line) is .Some((words, skill)) {
                 status = do_task(mut session, words, skill, mut desk)
                 is_answered = status == 0
             } else if line.starts_with(OWN) {
-                run_by_person(mut session, line[OWN.len()..].trim(), desk)
+                run_by_person(mut session, line[OWN.len()..].trim(), mut desk)
             } else if looks_like_command(line) {
                 status = complain("there is no command $line: see /help")
+            } else if command_named(line.split(" ")[0]).is_some() && line.starts_with("/") {
+                status = complain("${line.split(" ")[0]} takes no words after it")
             } else {
                 status = do_task(mut session, line, "", mut desk)
                 is_answered = status == 0
                 let is_plan = is_answered && session.mode == .Plan
-                if is_plan && ask_about_plan(desk.theme) is .Some(mode) {
+                // Who is writing already has something else to say about it.
+                let left = Person.left_over()
+                for one in left.lines { waiting.push(one.clone()) }
+                desk.draft = left.draft.clone()
+                let is_writing = !waiting.is_empty() || !desk.draft.is_empty()
+                if is_plan && !is_writing && ask_about_plan(desk.theme) is .Some(mode) {
                     session.mode = mode
                     status = do_task(mut session, CARRY_OUT, "", mut desk)
                     is_answered = status == 0
@@ -165,7 +182,7 @@ priv fn run_task(mut session: Session, task: str, beside: str, mut desk: Desk)
         for words in Person.written() { session.add(words) }
         if Person.wishes() is .Some(wishes) { session.follow_wishes(wishes) }
         // Before each step, so that a closed terminal costs no more than one of them.
-        keep(desk.began, session.record()) ?? ()
+        keep_at(mut desk, session.record()) ?? ()
         ending = try session.step()
         if ending is .Ok(.Some(.OutOfTokens)) && may_go_on(session) {
             session.extend()
@@ -176,7 +193,7 @@ priv fn run_task(mut session: Session, task: str, beside: str, mut desk: Desk)
         let _ = run_hooks(desk.folder, session.hooks.after_task, "", "", session.fence(false))
     }
     Person.tell(.TaskEnds { is_stopped: ending is .Ok(.Some(.Stopped)) })
-    keep(desk.began, session.record()) catch {
+    keep_at(mut desk, session.record()) catch {
         std.sys.IoError { kind, .. } => {
             let _ = complain("this conversation cannot be kept: $kind")
         }
@@ -231,7 +248,7 @@ priv fn do_task(mut session: Session, task: str, beside: str, mut desk: Desk) ->
 }
 
 /// Runs a command that the person has written themselves, and lets the model know what came of it.
-priv fn run_by_person(mut session: Session, line: str, desk: Desk)
+priv fn run_by_person(mut session: Session, line: str, mut desk: Desk)
     needs {
         Person,
         Stop,
@@ -254,7 +271,7 @@ priv fn run_by_person(mut session: Session, line: str, desk: Desk)
     }
     Person.tell(.Ran { output: done.output.clone(), end: done.end.clone(), tenths: done.tenths })
     session.hear("(I ran this command myself: $line)\n\n${done.output}\n(${done.end})")
-    keep(desk.began, session.record()) ?? ()
+    keep_at(mut desk, session.record()) ?? ()
 }
 
 /// What stands before a command that the person runs themselves.
@@ -352,11 +369,11 @@ priv fn do_command(command: Command, mut session: Session, mut desk: Desk)
             session = begin(desk.folder, session.chosen(), desk.is_fenced)
             session.spare = spare_model(desk.server)
             session.mode = mode
-            desk.began = name_for_now()
+            desk.rename(name_for_now())
             say("\n${noted(theme, "new", "nothing was said yet")}")
         }
         .Resume => resume(mut session, mut desk)
-        .Compact => compact(mut session, desk)
+        .Compact => compact(mut session, mut desk)
         .Model => if choose_model(desk.server, theme) is .Some(model) {
             session.use_model(model)
             say("\n${noted(theme, "model", model.name)}")
@@ -388,11 +405,11 @@ priv fn do_command(command: Command, mut session: Session, mut desk: Desk)
         }
         .Running => show_jobs(theme)
         .Permissions => change_permissions(theme, mut session.project)
-        .Undo => undo(mut session, desk)
+        .Undo => undo(mut session, mut desk)
         .Diff => show_difference(desk)
         .Rewind => desk.draft = rewind(mut session, mut desk)
         .Fork => fork(session, mut desk)
-        .Review => review(mut session, desk)
+        .Review => review(mut session, mut desk)
         .Export => export(session, desk)
         .Init => {
             let _ = do_task(mut session, INIT, "", mut desk)
@@ -460,7 +477,7 @@ priv const LAST_TASK: u64 = 40
 
 /// Lets the person choose an earlier conversation, and goes on with it.
 priv fn resume(mut session: Session, mut desk: Desk)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty, std.sys.Clock }
+    needs { Stop, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty, std.sys.Clock }
 {
     let kept = records_of(desk.folder)
     if kept.is_empty() {
@@ -479,14 +496,15 @@ priv fn resume(mut session: Session, mut desk: Desk)
     session.spare = spare_model(desk.server)
     session.mode = mode
     session.resume(chosen.record)
-    desk.began = chosen.began.clone()
+    desk.rename(chosen.began)
+    desk.kept_at = written_at(desk.folder, desk.began)
     say("\n${noted(desk.theme, "resume", chosen.record.title)}")
     let words = session.last_words()
     if !words.is_empty() { say("\n${painted(desk.theme, words, screen_width())}\n") }
 }
 
-priv fn compact(mut session: Session, desk: Desk)
-    needs { Model, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+priv fn compact(mut session: Session, mut desk: Desk)
+    needs { std.sys.Clock, std.sys.Process, Model, std.sys.Fs, std.sys.Env, std.sys.Stdio }
 {
     let before = session.length()
     session.compact() catch {
@@ -499,11 +517,13 @@ priv fn compact(mut session: Session, desk: Desk)
         let _ = complain("there is nothing to sum up yet")
         return
     }
-    keep(desk.began, session.record()) ?? ()
+    keep_at(mut desk, session.record()) ?? ()
     say(noted(desk.theme, "compact", "from $before to ${session.length()} messages"))
 }
 
-priv fn undo(mut session: Session, desk: Desk) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+priv fn undo(mut session: Session, mut desk: Desk)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process }
+{
     let undone = session.undo()
     if undone.is_empty() {
         let _ = complain("there is no change to take back")
@@ -511,5 +531,5 @@ priv fn undo(mut session: Session, desk: Desk) needs { std.sys.Fs, std.sys.Env, 
     }
     say("\n")
     tell_undone(desk.theme, undone)
-    keep(desk.began, session.record()) ?? ()
+    keep_at(mut desk, session.record()) ?? ()
 }

@@ -57,15 +57,28 @@ priv fn read_file(folder: str, given: ReadArguments) -> str needs { std.sys.Fs }
 priv fn plan_write(folder: str, given: WriteArguments) -> Change needs { std.sys.Fs } fails { ToolError } {
     let path = place_to_change(folder, given.path)?
     let before: Option<str> = if is_there(path) { .Some(text_of(path)?) } else { .None }
-    Change { path, before, after: given.text.clone() }
+    let after = given.text.clone()
+    // Reading does not show the ends of lines, so the model cannot know that they are those of Windows.
+    let is_from_windows = before is .Some(old) && has_long_ends(old)
+    if is_from_windows && !after.contains("\r") { after = after.replace("\n", "\r\n") }
+    Change { path, before, after }
 }
 
-/// Makes a change. Fails when the file is no longer as it was when the change was worked out.
-priv fn make_change(change: Change) needs { std.sys.Fs } fails { ToolError } {
+/// Whether every line ends as on Windows.
+priv fn has_long_ends(text: str) -> bool {
+    let count = text.split("\n").len()
+    count > 1 && text.split("\r\n").len() == count
+}
+
+/// Makes a change. Fails when the file is no longer as it was when the change was worked out, or when its
+/// path leads somewhere else by now.
+priv fn make_change(folder: str, change: Change) needs { std.sys.Fs } fails { ToolError } {
+    if place_to_change(folder, change.path)? != change.path {
+        fail ToolError { why: "the path leads somewhere else by now. Read it again" }
+    }
     let now: Option<str> = if is_there(change.path) { .Some(text_of(change.path)?) } else { .None }
     if now != change.before { fail ToolError { why: "somebody changed the file by now. Read it again" } }
-    let folder = folder_of(change.path) ?? "/"
-    std.sys.Fs.make_dir_all(folder) catch {
+    std.sys.Fs.make_dir_all(folder_of(change.path) ?? "/") catch {
         std.sys.IoError { kind, .. } => fail ToolError { why: "cannot make the folder: $kind" }
     }
     // Both write beside it first and keep its rights: whatever happens, the old text or the new one is there.

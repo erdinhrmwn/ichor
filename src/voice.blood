@@ -139,7 +139,8 @@ pub fn Voice.tell(mut v: Voice, theme: Theme, event: Event)
             if !is_passed { say(output_card(theme, output, end, screen_width())) }
         }
         .HelpersBegin(titles) => {
-            for title in titles { say(noted(theme, "agent", fitting(title, screen_width() - MARGIN))) }
+            let room = std.num.max(screen_width(), 2 * MARGIN) - MARGIN
+            for title in titles { say(noted(theme, "agent", fitting(title, room))) }
             v.work = .Some(.Helping)
             v.spent = 0
             v.since = std.sys.Clock.now()
@@ -227,7 +228,7 @@ priv fn Voice.moving_line(mut v: Voice, theme: Theme, work: Work, width: u64) ->
     let spent = if is_counting { "  ${short_number(v.spent)} tokens" } else { "" }
     let step = step_now(v.steps)
     let place = if step.is_empty() { "" } else { "  ${fitting(step, WIDEST / 2)}" }
-    let line = fitting("${work.words()}$spent$looks_at$place$time", width - 2)
+    let line = fitting("${work.words()}$spent$looks_at$place$time", std.num.max(width, 4) - 2)
     "${theme.accent}${SIGNS[v.sign % SIGNS.len()]}${theme.plain} ${theme.quiet}$line${theme.plain}"
 }
 

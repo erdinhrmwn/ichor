@@ -88,3 +88,24 @@ test "times are told roughly" {
     assert ago("0", "180000000000") == "3 min ago" && ago(hour, "0") == "just now"
     assert ago("0", "90000000000000") == "1 day ago" && ago("0", "864000000000000") == "10 days ago"
 }
+
+test "a conversation that is open twice is not lost for either" {
+    provide {
+        std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Process.Test
+    } {
+        std.sys.Env.Test.set("HOME", "/home")
+        let (server, folder, theme) = ("", "/project", Theme.none())
+        let desk = Desk { server, folder, theme, is_fenced: false, began: "100" }
+        keep_at(mut desk, a_record("one"))?
+        keep_at(mut desk, a_record("one, two"))?
+        assert desk.began == "100" && records_of("/project").len() == 1
+        // As if somebody else had written it after that.
+        desk.kept_at = .Some(1)
+        keep_at(mut desk, a_record("one, three"))?
+        assert desk.began != "100" && records_of("/project").len() == 2
+    }
+}
+
+priv fn a_record(title: str) -> Record {
+    Record { folder: "/project", title: title.clone(), messages: [], used: Usage {} }
+}

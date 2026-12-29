@@ -90,20 +90,22 @@ pub service Keys {
 
 pub layer Keys.Live: Keys needs { std.sys.Poll, Console } {
     fn is_waiting() -> bool {
-        if std.os.target() is .Windows { is_console_key_waiting() } else { is_input_waiting() }
+        if std.os.target() is .Windows { is_console_key_waiting() } else { is_input_within(0) ?? false }
     }
 }
 
 /// Where nobody can write while something is waited for.
 pub layer Keys.Nobody: Keys { fn is_waiting() -> bool { false } }
 
-priv fn is_input_waiting() -> bool needs { std.sys.Poll } {
-    let poller = std.sys.Poll.open() catch { std.sys.IoError { .. } => return false }
+/// Whether there is something to read, or comes within so many nanoseconds.
+priv fn is_input_within(nanos: u64) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
     let events: Vec<std.sys.PollEvent> = []
     let what = std.sys.Interest.of(.Readable)
     let asked = try std.sys.Poll.register(mut poller, 0, std.sys.Token { raw: 0 }, what)
-    let count = if asked.is_ok() { std.sys.Poll.wait(mut poller, mut events, .Some(0)) ?? 0 } else { 0 }
+    let count = if asked.is_ok() { std.sys.Poll.wait(mut poller, mut events, .Some(nanos)) ?? 0 } else { 0 }
     std.sys.Poll.close(mut poller) ?? ()
+    asked?
     count > 0
 }
 
@@ -207,4 +209,20 @@ priv fn program_named(name: str) -> std.sys.Command needs { std.sys.Env, std.sys
     let command = std.sys.command("cmd.exe")
     for word in ["/d", "/c", name.clone()] { std.sys.arg(mut command, word) }
     command
+}
+
+/// Takes the key out of the environment of this program, once it was read. Other programs of the same person
+/// can look that up while it runs, also a command in the sandbox of macOS. The programs that Ichor starts do
+/// not get it either: those of its own are told it.
+priv fn forget_key() needs { Environment } {
+    if std.os.target() is .Windows { return }
+    let .Some(key) = Environment.find(c"ICHOR_API_KEY") else { return }
+    let _ = Environment.fill(key, 0, Environment.length(key))
+}
+
+/// The environment where the system has put it. Setting something else would only make a copy.
+priv extern service Environment {
+    fn find(name: std.ffi.CStr) -> Option<std.ffi.MutPtr<u8>> = "getenv"
+    fn length(text: std.ffi.MutPtr<u8>) -> std.ffi.CSize = "strlen"
+    fn fill(start: std.ffi.MutPtr<u8>, byte: i32, count: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "memset"
 }

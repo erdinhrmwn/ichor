@@ -76,13 +76,27 @@ priv fn next_in(answer: str) -> str {
     let end = answer.find_from(NEXT_END, from) ?? answer.len()
     let next = visible(answer[from..end].trim())
     let is_usable = !next.contains("\n") && next.len() <= LONGEST_NEXT
-    if !is_usable || next.starts_with("/") || command_named(next).is_some() { "" } else { next }
+    // One key would send it, so it must not be able to do more than words can.
+    let is_order = next.starts_with("/") || next.starts_with(OWN) || command_named(next).is_some()
+    if !is_usable || is_order { "" } else { next }
 }
 
 /// An answer without the line that offers something.
 priv fn without_next(answer: str) -> str {
-    let lines = [ line.clone() for line in answer.lines() if !line.trim().starts_with(NEXT) ]
+    let lines: Vec<str> = []
+    let is_code = false
+    for line in answer.lines() {
+        if is_fence(line.trim()) { is_code = !is_code }
+        if is_code || !line.trim().starts_with(NEXT) { lines.push(line.clone()) }
+    }
     std.text.join(lines, "\n").trim()
+}
+
+/// Whether a line begins or ends a block of code. One with more backticks behind it is a word in code.
+priv fn is_fence(line: str) -> bool {
+    let end: u64 = 0
+    while end < line.len() && line.byte(end) == '`' { end += 1 }
+    end >= FENCE.len() && !line[end..].contains("`")
 }
 
 /// All of a text at once.
@@ -116,12 +130,14 @@ priv fn Painter.begin_line(mut p: Painter, mut out: str, is_all: bool) -> bool {
         return true
     }
     // What to do next is not said, but offered where the person writes.
-    if trimmed.starts_with(NEXT) || !is_whole && NEXT.starts_with(trimmed) {
+    if !p.is_code_block && (trimmed.starts_with(NEXT) || !is_whole && NEXT.starts_with(trimmed)) {
         if is_whole { p.take(std.num.min(end + 1, p.rest.len())) }
         return is_whole
     }
 
-    let is_fence = trimmed.starts_with(FENCE)
+    // Until the line is whole nobody knows whether more backticks come.
+    if !p.is_code_block && !is_whole && trimmed.starts_with(FENCE) { return false }
+    let is_fence = is_fence(trimmed)
     if p.is_code_block || is_fence || trimmed.starts_with("|") {
         if !is_whole { return false }
         p.rest = p.rest[std.num.min(end + 1, p.rest.len())..].clone()

@@ -122,6 +122,9 @@ priv fn ask_person(theme: Theme, folder: str, question: Question, voice: std.syn
     let hint = "arrows and Enter, or ${std.text.join(all.letters, ", ")}"
     let .Some(number) = choose(theme, "allow?", hint, move menu) else { return .Stop }
     say(noted(theme, "allow?", all.names[number]))
+    // Some write the whole word, and its other letters are no message for the model.
+    let rest = all.names[number].split(",")[0][1..].clone()
+    std.sync.Mutex.with(voice) { mut v => v.typing.pass_over(rest) }
     all.verdicts[number]
 }
 
@@ -175,8 +178,15 @@ priv fn visible(text: str) -> str {
     for c in text.chars() {
         let is_control = c < 32 && c != '\n' && c != '\t' || c >= 127 && c < 160
         let is_embedding = c >= 0x202A && c <= 0x202E || c >= 0x2066 && c <= 0x2069
-        let is_mark = c == 0x200E || c == 0x200F
-        if is_control || is_embedding || is_mark { out.push("�") } else { std.text.push_char(mut out, c) }
+        let is_mark = c == 0x200E || c == 0x200F || c == 0x061C
+        // Without any width, so that nobody would see them. Two more of that kind belong to emoji.
+        let is_unseen = c == 0x200B || c == 0x2060 || c == 0xFEFF || c == 0x00AD
+        let is_tag = c >= 0xE0000 && c <= 0xE007F
+        if is_control || is_embedding || is_mark || is_unseen || is_tag {
+            out.push("�")
+        } else {
+            std.text.push_char(mut out, c)
+        }
     }
     out
 }

@@ -8,7 +8,8 @@ priv const SECRETS: [str; 9] = [
 ]
 priv const SECRET_ENDINGS: [str; 4] = [".pem", ".key", ".p12", ".keystore"]
 
-/// The whole path of a file in the folder of the session. `folder` has to be a full path without links in it.
+/// The whole path of a file in the folder of the session, and with links the one where they lead.
+/// `folder` has to be a full path without links in it.
 ///
 /// Refuses what is outside, also by way of a link, and what holds secrets.
 priv fn place(folder: str, path: str) -> str needs { std.sys.Fs } fails { ToolError } {
@@ -36,14 +37,15 @@ priv fn place(folder: str, path: str) -> str needs { std.sys.Fs } fails { ToolEr
     if real != folder && is_away(away, real[folder.len() + 1..]) {
         fail ToolError { why: "$path leads to what the person keeps away from agents, in $AWAY_FILE" }
     }
-    whole
+    // Writing to a link would put a file in its place, and leave the real one as it was.
+    if whole.len() > known.len() { "$real${whole[known.len()..]}" } else { real }
 }
 
 /// Like `place`, for something that is going to be changed.
 priv fn place_to_change(folder: str, path: str) -> str needs { std.sys.Fs } fails { ToolError } {
     let whole = place(folder, path)?
     // A hook in there would run with the next commit.
-    let small = std.text.lower(whole)
+    let small = folded(whole)
     let is_git = small.ends_with("/.git") || small.contains("/.git/")
     if is_git { fail ToolError { why: "$path belongs to Git, and is not changed by hand" } }
     if small.ends_with("/$AWAY_FILE") { fail ToolError { why: "only the person changes $path" } }
@@ -57,9 +59,17 @@ priv fn is_there(path: str) -> bool needs { std.sys.Fs } {
 
 priv fn is_below(folder: str, path: str) -> bool { path == folder || path.starts_with("$folder/") }
 
+/// A name as disks compare it that make no difference between small and capital letters. Some letters outside
+/// of ASCII are the same as others there, such as the long s.
+priv fn folded(name: str) -> str {
+    let out = ""
+    for c in name.chars() { std.text.push_char(mut out, std.text.fold_char(c)) }
+    std.text.lower(out)
+}
+
 /// Whether a file is likely to hold keys or passwords, by its name.
 priv fn is_secret(path: str) -> bool {
-    let name = std.text.lower(std.path.file_name_in(.Posix, path) ?? "")
+    let name = folded(std.path.file_name_in(.Posix, path) ?? "")
     let is_example = name.ends_with(".example") || name.ends_with(".sample")
     if name.starts_with(".env.") { return !is_example }
     SECRETS.any({ secret => secret == name }) || SECRET_ENDINGS.any({ ending => name.ends_with(ending) })

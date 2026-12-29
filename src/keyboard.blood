@@ -59,7 +59,7 @@ pub struct Around { pub folder: str, pub skills: Vec<Skill>, pub mode: Mode, pub
 /// Lets the person write, with all keys that a terminal has for that. The hint is what they may want to say,
 /// and the draft what they have begun already. Nothing when they want to leave.
 priv fn read_answer(theme: Theme, past: Vec<str>, hint: str, draft: str, mut around: Around) -> Option<str>
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Process, std.sys.Env, std.sys.Clock }
+    needs { Stop, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Process, std.sys.Env, std.sys.Clock }
 {
     if !is_somebody_there() { return read_plain(theme) }
     let keyboard = Keyboard.open() catch { std.sys.IoError { .. } => return read_plain(theme) }
@@ -71,12 +71,15 @@ priv fn read_answer(theme: Theme, past: Vec<str>, hint: str, draft: str, mut aro
 }
 
 priv fn write_line(theme: Theme, move editor: Editor, keyboard: Keyboard, mut around: Around) -> Option<str>
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Process, std.sys.Env, std.sys.Clock }
+    needs { Stop, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Process, std.sys.Env, std.sys.Clock }
 {
     let spot = Spot {}
     loop () {
         spot = draw(theme, editor, keyboard, around, spot.above)
-        let key = read_key() ?? .Leave
+        let .Some(key) = read_key() else {
+            say("${up(spot.above)}\r\x1b[J")
+            return .None
+        }
         let is_empty = editor.text.is_empty()
         // The commands are shown at once, in the place of the frame.
         if is_empty && key == .Text("/") {
@@ -188,7 +191,7 @@ priv fn down(rows: u64) -> str { if rows == 0 { "" } else { "\x1b[${rows}B" } }
 
 /// Lets the person choose a file of the project, or go on writing when none fits.
 priv fn choose_file(theme: Theme, keyboard: Keyboard, folder: str) -> str
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Env }
+    needs { Stop, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Env }
 {
     let files = files_below(folder, ".") catch { ToolError { .. } => return "@" }
     let menu = Menu.with_search(files, "")
@@ -212,8 +215,26 @@ pub fn Keyboard.size(k: Keyboard) -> (u64, u64) needs { std.sys.Tty } {
 }
 
 /// The next key, or nothing when the keyboard is gone.
-priv fn read_key() -> Option<Key> needs { std.sys.Stdio } {
+priv fn read_key() -> Option<Key> needs { std.sys.Stdio, Stop } {
+    if !Stop.is_key_coming() { return .None }
     let .Some(byte) = read_byte() else { return .None }
+    key_from(byte)
+}
+
+/// The next key for a menu. Escape means nothing there, and so it may not change what the next key means:
+/// many terminals write Option and a letter in the same way.
+priv fn read_menu_key() -> Option<Key> needs { std.sys.Stdio, Stop } {
+    if !Stop.is_key_coming() { return .None }
+    let .Some(byte) = read_byte() else { return .None }
+    while byte == ESC {
+        let .Some(next) = read_byte() else { return .None }
+        if next == '[' { return read_named() }
+        if next == 'O' {
+            let .Some(name) = read_byte() else { return .None }
+            return .Some(arrow_key(name, 0))
+        }
+        byte = next
+    }
     key_from(byte)
 }
 

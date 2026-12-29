@@ -52,14 +52,28 @@ test "skills of the person count before those of a project, and are read only in
 
         let skills = skills_of("/project")
         assert skills.len() == 2 && skills[0].about == "mine" && skills[1].name == "b"
-        let text = read_skill(skills, SkillArguments { name: "a" })?
+        let text = read_skill("/elsewhere", skills, SkillArguments { name: "a" })?
         assert text.contains("Its other files: more/x.md.") && text.ends_with("Do it.")
-        assert read_skill(skills, SkillArguments { name: "a", file: "more/x.md" })? == "More."
-        assert (try read_skill(skills, SkillArguments { name: "a", file: "../../secret.md" })).is_err()
-        assert (try read_skill(skills, SkillArguments { name: "c" })).is_err()
+        assert read_skill("/elsewhere", skills, SkillArguments { name: "a", file: "more/x.md" })? == "More."
+        let outside = SkillArguments { name: "a", file: "../../secret.md" }
+        assert (try read_skill("/elsewhere", skills, outside)).is_err()
+        assert (try read_skill("/elsewhere", skills, SkillArguments { name: "c" })).is_err()
 
-        let .Some((task, _)) = skill_task(skills, "/a the login page") else { assert false }
+        let .Some((task, _)) = skill_task("/elsewhere", skills, "/a the login page") else { assert false }
         assert task == "Use the skill a: the login page"
-        assert skill_task(skills, "/c").is_none() && skill_task(skills, "a").is_none()
+        assert skill_task("/elsewhere", skills, "/c").is_none()
+        assert skill_task("/elsewhere", skills, "a").is_none()
+    }
+}
+
+test "a skill of the project does not open what the person keeps away" {
+    provide { std.sys.MemFs } {
+        write_files("/project", ["skills/a/SKILL.md", "skills/a/notes.md", "skills/a/open.md"])?
+        std.sys.write_text("/project/$AWAY_FILE", "notes.md\n")?
+        let folder = "/project/skills/a"
+        let skills: Vec<Skill> = [Skill { name: "a", about: "", folder, is_for_person: false }]
+        let open = SkillArguments { name: "a", file: "open.md" }
+        assert read_skill("/project", skills, open)? == "skills/a/open.md"
+        assert (try read_skill("/project", skills, SkillArguments { name: "a", file: "notes.md" })).is_err()
     }
 }

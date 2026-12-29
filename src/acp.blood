@@ -13,15 +13,6 @@ priv const LONGEST_FAREWELL: u64 = 6
 priv const UNKNOWN_SESSION: str = "there is no such session"
 
 @derive(std.Json)
-priv struct AcpHello { @std.Json(rename: "clientCapabilities") can: Option<AcpAbilities> = .None }
-
-@derive(std.Json)
-priv struct AcpAbilities { session: Option<AcpSessionAbilities> = .None }
-
-@derive(std.Json)
-priv struct AcpSessionAbilities { notices: Option<std.json.Value> = .None }
-
-@derive(std.Json)
 priv struct AcpFolder { cwd: str = "" }
 
 /// What is meant for one conversation.
@@ -121,8 +112,9 @@ priv fn last_named(all: Vec<Mailbox>, id: str) -> Option<u64> {
     .None
 }
 
-/// Serves an editor until it closes the input.
-priv fn serve_editor(is_ready: bool, is_fenced: bool) -> u8
+/// Serves an editor until it closes the input. The conversations are told the key from the environment, if
+/// there is one.
+priv fn serve_editor(is_ready: bool, is_fenced: bool, key: str) -> u8
     needs {
         Post,
         std.tasks.Tasks,
@@ -140,7 +132,7 @@ priv fn serve_editor(is_ready: bool, is_fenced: bool) -> u8
         while is_open {
             while take_line(mut rest) is .Some(line) {
                 if hear_editor(line, is_ready) is .Some(number) {
-                    rooms.push_linear(fork { attend(number, is_fenced) })
+                    rooms.push_linear(fork { attend(number, is_fenced, key) })
                 }
             }
             let count = std.sys.Stdio.read_in(mut rest) catch { std.sys.IoError { .. } => 0 }
@@ -209,11 +201,11 @@ priv fn hear_request(line: str, request: jsonrpc.Request, is_ready: bool) -> Opt
 }
 
 /// Runs a conversation as a program of its own, and passes on what both sides say.
-priv fn attend(number: u64, is_fenced: bool) needs { Post, std.sys.Process, std.sys.Clock } {
+priv fn attend(number: u64, is_fenced: bool, key: str) needs { Post, std.sys.Process, std.sys.Clock } {
     // Both would write the same file.
     while Post.has_to_wait(number) { std.time.sleep(std.time.nanos(GLANCE)) }
     let why = "the conversation ended unexpectedly: begin a new one"
-    try { pass_on(number, start_conversation(number, is_fenced)?) } catch {
+    try { pass_on(number, start_conversation(number, is_fenced, key)?) } catch {
         std.sys.IoError { kind, .. } => why = "the conversation did not start: $kind"
     }
     for id in Post.leave(number) {
@@ -221,7 +213,7 @@ priv fn attend(number: u64, is_fenced: bool) needs { Post, std.sys.Process, std.
     }
 }
 
-priv fn start_conversation(number: u64, is_fenced: bool) -> std.sys.IoChild
+priv fn start_conversation(number: u64, is_fenced: bool, key: str) -> std.sys.IoChild
     needs { Post, std.sys.Process }
     fails { std.sys.IoError }
 {
@@ -229,7 +221,9 @@ priv fn start_conversation(number: u64, is_fenced: bool) -> std.sys.IoChild
     for word in [TALKER_OPTION, "$number", Post.id_of(number)] { std.sys.arg(mut command, word) }
     if is_fenced { std.sys.arg(mut command, "--sandbox") }
     let how = std.sys.SpawnOptions { stderr: .Inherit, own_group: true, ..std.sys.SpawnOptions.piped() }
-    std.sys.spawn_io(command, how)?
+    let child = std.sys.spawn_io(command, how)?
+    child.write_all("$key\n") ?? ()
+    child
 }
 
 /// Gives the whole lines of a conversation to the editor. Returns the answers among them.

@@ -18,6 +18,9 @@ pub struct Typing {
     priv sent: Vec<str> = []
     /// When the last key came.
     priv latest: u64 = 0
+    /// Letters that would only finish an answer, and those of them that have come.
+    priv expected: str = ""
+    priv passed: str = ""
 }
 
 /// What is left when a task is over: lines that were sent, and a text that was not.
@@ -73,7 +76,29 @@ pub fn Typing.read(mut t: Typing) -> bool needs { std.sys.Stdio, Keys, std.sys.C
     count > 0
 }
 
+/// The person has answered with the first letter of a word. What follows of it is taken away, with its Enter,
+/// unless it turns out to be something else.
+pub fn Typing.pass_over(mut t: Typing, rest: str) {
+    t.expected = rest.clone()
+    t.passed = ""
+}
+
+/// Whether a key only finishes an answer.
+priv fn Typing.is_passed(mut t: Typing, key: Key) -> bool {
+    if t.expected.is_empty() && t.passed.is_empty() { return false }
+    if key is .Text(letter) && !letter.is_empty() && t.expected.starts_with(letter) {
+        t.expected = t.expected[letter.len()..].clone()
+        t.passed.push(letter)
+        return true
+    }
+    let is_end = key is .Enter && !t.passed.is_empty()
+    if !is_end { t.editor.press(.Text(t.passed.clone())) }
+    t.pass_over("")
+    is_end
+}
+
 pub fn Typing.press(mut t: Typing, key: Key) {
+    if t.is_passed(key) { return }
     match key {
         .Enter => {
             let line = t.editor.text.trim()

@@ -239,7 +239,7 @@ priv fn head_in(all: [u8]) -> Option<(Head, u64)> {
         while end + 4 <= all.len() && !ends_head(all, end) { end += 1 }
         if end + 4 > all.len() { return .None }
         let lines = std.text.from_utf8_lossy(all[start..end]).lines()
-        let status = std.num.parse_u64("${lines[0]} 0 ".split(" ")[1]) ?? 0
+        let status = std.num.parse_u64("${lines.get_cloned(0) ?? ""} 0 ".split(" ")[1]) ?? 0
         start = end + 4
         // Something was said before the answer, such as that it may go on.
         if status >= 100 && status < 200 { continue() }

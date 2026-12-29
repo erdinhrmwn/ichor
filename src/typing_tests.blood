@@ -57,3 +57,16 @@ test "Escape alone does not wait for more" {
         }
     }
 }
+
+test "the rest of a yes is no message, but a sentence that begins like it is" {
+    let t = Typing.new()
+    t.pass_over("es")
+    for key in [Key.Text("e"), Key.Text("s"), Key.Enter] { t.press(key) }
+    assert t.is_empty()
+    t.pass_over("es")
+    for key in [Key.Text("e"), Key.Text("x"), Key.Text("p"), Key.Enter] { t.press(key) }
+    assert t.take() == ["exp"]
+    t.pass_over("o")
+    for key in [Key.Text("ok"), Key.Enter] { t.press(key) }
+    assert t.take() == ["ok"]
+}

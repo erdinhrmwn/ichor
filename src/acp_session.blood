@@ -23,17 +23,17 @@ priv struct AcpBeginning {
 }
 
 @derive(std.Json)
-priv struct AcpPrompt { prompt: Vec<AcpBlock> = [] }
+priv struct AcpPrompt { prompt: Vec<AcpBlock> }
 
 /// A piece of what the person wrote or attached.
 @derive(std.Json)
 priv struct AcpBlock {
     @std.Json(rename: "type")
-    kind: str = ""
-    text: str = ""
-    data: str = ""
-    uri: str = ""
-    name: str = ""
+    kind: str
+    // Editors may write that there is none of these.
+    text: Option<str> = .None
+    data: Option<str> = .None
+    uri: Option<str> = .None
     resource: Option<AcpResource> = .None
 }
 
@@ -164,9 +164,18 @@ priv fn converse(number: u64, first: jsonrpc.Request, mut desk: Desk)
     tell_client(desk.began, commands_for(session.skills))
 
     while Client.next() is .Some(request) {
-        let given = request.decode_params<AcpPrompt>() ?? AcpPrompt {}
+        let given = request.decode_params<AcpPrompt>() catch {
+            problem => {
+                refuse(request.id, problem)
+                continue
+            }
+        }
         let (words, beside) = session.take_prompt(given.prompt)
-        if skill_task(session.skills, words) is .Some((task, skill)) {
+        if words.is_empty() && beside.is_empty() && session.shown.is_empty() {
+            refuse(request.id, jsonrpc.RpcError.invalid_params("there is nothing in this prompt"))
+            continue
+        }
+        if skill_task(desk.folder, session.skills, words) is .Some((task, skill)) {
             words = task
             beside = "$beside\n\n$skill".trim()
         }
@@ -216,8 +225,8 @@ pub fn Session.take_prompt(mut s: Session, blocks: Vec<AcpBlock>) -> (str, str) 
     let beside = ""
     for block in blocks {
         match block.kind {
-            "text" => words.push(block.text)
-            "resource_link" => words.push(link_words(block.uri, s.home_folder()))
+            "text" => words.push(block.text.clone() ?? "")
+            "resource_link" => words.push(link_words(block.uri.clone() ?? "", s.home_folder()))
             "resource" => if block.resource is .Some(resource) {
                 // The editor may know more than the file, such as what is not saved yet.
                 let named = link_words(resource.uri, s.home_folder()).trim()
@@ -228,7 +237,7 @@ pub fn Session.take_prompt(mut s: Session, blocks: Vec<AcpBlock>) -> (str, str) 
                 }
             }
             "image" => {
-                let taken = try s.show_data(block.data)
+                let taken = try s.show_data(block.data.clone() ?? "")
                 if taken is .Err(ToolError { why }) { beside.push("\n\nAn image cannot be shown: $why.") }
             }
             _ => {}
@@ -263,7 +272,7 @@ pub fn Session.replay(s: Session, number: u64) -> Vec<str> {
                 }
             }
             .Assistant => {
-                let words = message.words()
+                let words = without_next(message.words())
                 if !words.is_empty() { out.push(replayed("agent_message_chunk", "before-$number-$i", words)) }
                 for call in message.calls() { out.push(replayed_call(call)) }
             }

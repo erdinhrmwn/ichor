@@ -10,7 +10,7 @@ test "a file is the old one or the new one, whenever the disk fails or the power
             let space = if seed % 2 == 0 { 0 } else { 9_000 }
             std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: fails_at, space, short_write_at: seed })
             let change = Change { path: "/project/a.txt", before: .Some(old.clone()), after: new.clone() }
-            let made = try make_change(change)
+            let made = try make_change("/project", change)
             std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
             std.sim.Disk.crash(seed * 8 + fails_at)
 
@@ -26,17 +26,41 @@ test "a file is the old one or the new one, whenever the disk fails or the power
 test "a new file can be read by others, and an old one keeps its rights" {
     if std.os.target() is .Windows { return }
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test } {
-        let folder = "/tmp/ichor-test-${std.sys.Process.pid()}"
-        std.sys.Fs.make_dir_all(folder)?
+        let made_at = "/tmp/ichor-test-${std.sys.Process.pid()}"
+        std.sys.Fs.make_dir_all(made_at)?
+        let folder = real_path(made_at)?
         defer std.sys.Fs.remove_tree(folder) ?? ()
         let script = "$folder/a.sh"
         let run_by_all: u32 = 493
         let made = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(script), .CreateNew, run_by_all)?
         std.sys.Fs.close(move made)?
-        make_change(Change { path: script.clone(), before: .Some(""), after: "ls\n" })?
-        make_change(Change { path: "$folder/b.txt", before: .None, after: "b" })?
+        make_change(folder, Change { path: script.clone(), before: .Some(""), after: "ls\n" })?
+        make_change(folder, Change { path: "$folder/b.txt", before: .None, after: "b" })?
         assert std.sys.Fs.stat(script)?.mode.to_u32() % 512 == run_by_all
         let read_by_all: u32 = 420
         assert std.sys.Fs.stat("$folder/b.txt")?.mode.to_u32() % 512 == read_by_all
+    }
+}
+
+test "a file of Windows keeps its line ends, also when all of it is written anew" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project")?
+        std.sys.write_text("/project/a.txt", "one\r\ntwo\r\n")?
+        std.sys.write_text("/project/b.txt", "one\ntwo\r\n")?
+        assert plan_write("/project", WriteArguments { path: "a.txt", text: "1\n2\n" })?.after == "1\r\n2\r\n"
+        assert plan_write("/project", WriteArguments { path: "b.txt", text: "1\n2\n" })?.after == "1\n2\n"
+    }
+}
+
+test "a change is not made where its path leads by now" {
+    provide { std.sys.MemFs } {
+        write_files("/project", ["d/a.txt"])?
+        write_files("/outside", ["a.txt"])?
+        let change = plan_write("/project", WriteArguments { path: "d/a.txt", text: "new" })?
+        std.sys.Fs.remove("/project/d/a.txt")?
+        std.sys.Fs.remove_tree("/project/d")?
+        std.sys.Fs.symlink("/outside", "/project/d")?
+        assert (try make_change("/project", change)).is_err()
+        assert std.sys.Fs.read_text("/outside/a.txt")? == "a.txt"
     }
 }

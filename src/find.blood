@@ -35,10 +35,13 @@ priv fn search(folder: str, given: SearchArguments) -> str
         regex.Refused { why, .. } => fail ToolError { why: "the pattern does not work: $why" }
     }
     let out = ""
+    let too_large: Vec<str> = []
     let count: u64 = 0
     for file in files_below(folder, given.folder)? {
-        // What is no text, too large or gone by now has nothing to find.
-        let text = (try text_of("$folder/$file")).ok() ?? ""
+        // What is no text or gone by now has nothing to find.
+        let read = try text_of("$folder/$file")
+        if read.is_err() && is_too_large("$folder/$file") { too_large.push(file.clone()) }
+        let text = read.ok() ?? ""
         let lines = text.lines()
         for i in 0..lines.len() {
             if !regex.is_match(matcher, lines[i]) { continue }
@@ -47,7 +50,16 @@ priv fn search(folder: str, given: SearchArguments) -> str
             out.push("$file:${i + 1}: ${start_of(lines[i], WIDEST_MATCH)}\n")
         }
     }
-    if count == 0 { "(nothing found)" } else { out }
+    let found = if count == 0 { "(nothing found)" } else { out }
+    if too_large.is_empty() { return found }
+    let names = std.text.join(too_large.slice(0, std.num.min(too_large.len(), MOST_NAMED)), ", ")
+    "$found\n(Not searched, as they are too large: $names)"
+}
+
+priv const MOST_NAMED: u64 = 10
+
+priv fn is_too_large(path: str) -> bool needs { std.sys.Fs } {
+    if (try std.sys.Fs.stat(path)).ok() is .Some(about) { about.len > LARGEST_FILE } else { false }
 }
 
 /// The files below a folder of the project, as paths from the project on, without secrets.

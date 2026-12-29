@@ -10,7 +10,7 @@ priv fn after_keys(start: str, keys: [Key]) -> str {
 
 /// The keys that a terminal means with these bytes.
 priv fn keys_in(bytes: str) -> Vec<Key> {
-    provide { std.sys.Stdio.Capture } {
+    provide { std.sys.Stdio.Capture, Stop.Never } {
         std.sys.Stdio.Capture.feed_text(bytes)
         let keys: Vec<Key> = []
         while read_key() is .Some(key) { keys.push(key) }
@@ -116,3 +116,17 @@ test "an answer offers something to say next, but never a command" {
 }
 
 priv fn bare_text(text: str) -> str { painted(Theme.none(), text, 80) }
+
+test "what is offered can do no more than words" {
+    for order in ["!touch x", "! ls", "/undo", "exit"] { assert next_in("<next>$order</next>") == "" }
+}
+
+test "Escape does not change what the next key means for a menu" {
+    provide { std.sys.Stdio.Capture, Stop.Never } {
+        std.sys.Stdio.Capture.feed_text("\x1bn\x1b\x03\x1b[A\x1b\x1bOB")
+        assert read_menu_key() is .Some(.Text(letter)) && letter == "n"
+        assert read_menu_key() is .Some(.Cancel)
+        assert read_menu_key() is .Some(.Up) && read_menu_key() is .Some(.Down)
+        assert read_menu_key().is_none()
+    }
+}

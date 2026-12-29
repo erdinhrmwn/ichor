@@ -33,7 +33,9 @@ test "a project remembers what is allowed in it, and only there" {
         let known = project_of("/a/b")
         assert known.allows("make docs", .Sandbox) && !known.allows("make docs all", .Sandbox)
         assert known.allows("bun run test", .Sandbox)
-        assert known.allows("bun run test src/a.test.ts --bail", .Sandbox)
+        assert known.allows("bun run test src/a.test.ts", .Sandbox)
+        // An option could name a program to run.
+        assert !known.allows("bun run test --preload x", .Sandbox)
         // Nothing that a shell would make more of, and no other program that begins the same.
         for command in [
             "bun run test; rm x", "bun run test $(x)", "bun run test > a", "bun run tests", "bun run test\nx"
@@ -118,4 +120,15 @@ test "without a person no check is run, and nothing is remembered" {
 priv layer Person.OnlyChanges: Person {
     fn allow(question: Question) -> Verdict { if question is .Change(_) { .Yes } else { .No } }
     fn tell(_event: Event) {}
+}
+
+test "a yes to a check covers the name of a test, and nothing else" {
+    let p = Project { folder: "/project", open_checks: ["make test", "bun test", "go test ./..."] }
+    assert p.allows("make test", .Open) && p.allows("bun test src/price.test.ts", .Open)
+    for command in [
+        "make test deploy", "make test SHELL=/tmp/x", "go test ./... -exec=/tmp/x", "bun test --preload ./x"
+        "bun test; ls", "bun tests"
+    ] {
+        assert !p.allows(command, .Open)
+    }
 }

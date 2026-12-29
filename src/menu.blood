@@ -180,7 +180,7 @@ priv fn fitting(text: str, width: u64) -> str {
 /// Lets the person choose, and takes the menu away again. Nothing when they want none of it, or when there is
 /// no terminal to ask at.
 priv fn choose(theme: Theme, title: str, hint: str, move menu: Menu) -> Option<u64>
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty }
+    needs { Stop, std.sys.Stdio, std.sys.Fs, std.sys.Tty }
 {
     let keyboard = Keyboard.open() catch { std.sys.IoError { .. } => return .None }
     let chosen = choose_at(keyboard, theme, title, hint, mut menu)
@@ -190,7 +190,7 @@ priv fn choose(theme: Theme, title: str, hint: str, move menu: Menu) -> Option<u
 
 /// The same, with the keyboard in hand already.
 priv fn choose_at(keyboard: Keyboard, theme: Theme, title: str, hint: str, mut menu: Menu) -> Option<u64>
-    needs { std.sys.Stdio, std.sys.Tty }
+    needs { Stop, std.sys.Stdio, std.sys.Tty }
 {
     say("\x1b[?25l")
     let below: u64 = 0
@@ -198,10 +198,10 @@ priv fn choose_at(keyboard: Keyboard, theme: Theme, title: str, hint: str, mut m
     while choice == .Open {
         let (columns, height) = keyboard.size()
         let most = std.num.min(height, MENU_ROWS)
-        let rows = menu.rows(theme, title, hint, columns - 1, most)
+        let rows = menu.rows(theme, title, hint, std.num.max(columns, 2) - 1, most)
         say("${up(below)}\r\x1b[J${std.text.join(rows, "\r\n")}")
         below = rows.len() - 1
-        choice = menu.press(read_key() ?? .Leave)
+        choice = menu.press(read_menu_key() ?? .Leave)
     }
     say("${up(below)}\r\x1b[J\x1b[?25h")
     if choice is .Chosen(number) { .Some(number) } else { .None }

@@ -18,7 +18,7 @@ A model can be wrong, and a file it reads can try to mislead it. So the limits b
 
 When nobody can answer, as in a script without `--yes`, the answer is no.
 
-Some answers last longer than once. `a` allows the same command until the session ends, and `p` allows it in this project from now on. It then runs without a question, whatever has changed in the files that it uses. `/permissions` lists what you allowed, and takes it back.
+Some answers last longer than once. `a` allows the same command until the session ends, and `p` allows it in this project from now on. It then runs without a question, whatever has changed in the files that it uses. A check that you allowed, such as `bun test`, also runs with the name of a test after it, but not with options. `/permissions` lists what you allowed, and takes it back.
 
 ## What Ichor keeps to
 
@@ -30,7 +30,7 @@ Some answers last longer than once. `a` allows the same command until the sessio
 
 **New versions.** Once a day Ichor asks GitHub which version is the newest, and sends nothing else. `/settings` turns that off.
 
-**Your key.** Ichor sends the key to your server and nowhere else. It never appears in the list of running programs, and is not in the environment of commands.
+**Your key.** Ichor sends the key to your server and nowhere else. It never appears in the list of running programs, and is not in the environment of commands. Keep it where `ichor setup` puts it. A key that you set as `ICHOR_API_KEY` Ichor takes out of its own environment on macOS and Linux once it has read it, but every other program that you start from that shell has it too. On macOS a command can look it up there, also from the sandbox.
 
 **Costs.** A task ends after 60 answers of the model. When a session has used two million tokens, Ichor asks whether to go on. Tokens that your server still had in its cache count for a tenth. An agent that was sent out gets 25 answers or [its share of the tokens](use.md#send-out-agents), and then one last answer for its report.
 
@@ -49,6 +49,7 @@ Or turn it on for good in `/settings`. Take it for a project that somebody else 
 | Writes | only in the project, in temporary folders and in caches |
 | Uses the internet | only after another yes, in every session |
 | Reads `.env`, `~/.ssh`, `~/.aws` and other places with keys | never |
+| Changes the hooks or the settings of Git | never, as Git would run them outside later. So `git init` and `git config` fail there |
 | Opens other apps | never |
 
 That is for commands. Pages of the web are asked for separately, as described above.
@@ -72,13 +73,14 @@ Ichor uses bubblewrap, which you [install once](start.md#linux). It is stricter 
 - Without the internet, a command reaches only servers that it starts itself, and not a database on your computer.
 - Programs that a command starts in the background end with it.
 - Every command gets an empty `/tmp`, and does not see other processes.
-- It hides the `.env` files of your project and of Ichor. On macOS those of other folders are hidden as well.
+- It hides the `.env` files of your project and of Ichor, but not those in `node_modules`. On macOS those of other folders are hidden as well.
 
 With a graphical desktop on X11, a command that may use the internet may also be able to reach the windows of other programs.
 
 ## What nothing here protects you from
 
 - **A command that you allow without the sandbox** can do anything that you can.
+- **What a command wrote into the project** runs without the sandbox when you start it yourself later: a script, a test, a hook in a folder such as `.husky`, or a whole repository in a subfolder, whose settings Git would follow. Look at `/diff` first.
 - **A command with internet access** can send away whatever it can read, also in the sandbox.
 - **Tool servers** on your computer run outside of the sandbox, with all your rights. Those on the web see what their tools are given.
 - **Your server** receives everything that the model reads.

@@ -59,6 +59,14 @@ test "a conversation is told again without what was only for the model" {
     assert all[2].contains("Done.") && !std.text.join(all, "").contains("SECRET-CONTEXT")
 }
 
+test "a prompt may say that there is none of something, but not leave out what it is" {
+    let raw = "{\"prompt\":[{\"type\":\"text\",\"text\":\"hi\",\"uri\":null}]}"
+    let request = jsonrpc.Request.with_params_raw(jsonrpc.Id.int(1), "session/prompt", raw)?
+    assert request.decode_params<AcpPrompt>()?.prompt[0].text == .Some("hi")
+    let empty = jsonrpc.Request.with_params_raw(jsonrpc.Id.int(1), "session/prompt", "{}")?
+    assert (try empty.decode_params<AcpPrompt>()).is_err()
+}
+
 test "messages stay in one line, whatever is in them" {
     provide { std.sys.Stdio.Capture } {
         provide { Client.Live } {

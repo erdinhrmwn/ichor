@@ -82,6 +82,7 @@ priv fn run_fenced(folder: str, line: str, fence: Fence) -> (str, str)
     Stop.hold_end()
     let end = watch(mut child, mut written)
     if end is .Exited(_) { let_go(move child) } else { std.sys.IoChild.abort(move child) }
+    straighten_git(folder, fence)
     Stop.let_end()
 
     let output = middle_out(std.text.from_utf8_lossy(written.view_of()))

@@ -48,3 +48,9 @@ test "an edit that is not clear is refused, with a hint" {
     // Tabs in the file, and nobody knows how many a step of the model is.
     assert why_not("\ta\n", "    a", "    a\n        b").contains("not in the file")
 }
+
+test "an edit does not mix tabs and spaces, and leaves the last line as it ends" {
+    let new = "def b():\n    if x:\n        pass"
+    assert !why_not("\tdef b():\n\t\tpass\n", "def b():\n    pass", new).is_empty()
+    assert edited("  a\r\n  b", "a\nb ", "a\nc")?.0 == "  a\r\n  c"
+}

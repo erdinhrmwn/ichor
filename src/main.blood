@@ -53,7 +53,7 @@ pub fn main() -> u8 {
     }
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+        if args.len() == 1 && ["--help", "-h", "help"].any({ one => one == args[0] }) {
             say("$HELP\n")
             return 0
         }
@@ -66,10 +66,14 @@ pub fn main() -> u8 {
         }
         if args.len() == 1 && args[0] == "update" { return update() }
         if args.len() > 0 && args[0] == "acp" {
-            provide { std.tasks.PoolTasks, Post.Live } { return serve_acp(args.slice(1, args.len())) }
+            provide { std.os.Libc } { close_own_folder() }
+            provide { std.tasks.PoolTasks, Post.Live, Environment } {
+                return serve_acp(args.slice(1, args.len()))
+            }
         }
         if args.len() > 2 && args[0] == TALKER_OPTION {
-            let .Some(server) = server_to_use(Theme.none(), false) else { return 1 }
+            let told = read_line_of(LONGEST_KEY) ?? ""
+            let .Some(server) = server_to_use(Theme.none(), false, told) else { return 1 }
             let number = std.num.parse_u64(args[1]) ?? 0
             provide { std.tasks.PoolTasks, Client.Live } {
                 return talk_to_editor(number, args[2], server, args.len() > 3)
@@ -79,6 +83,7 @@ pub fn main() -> u8 {
         if args.len() == 1 && args[0] == KEEPER_OPTION {
             provide { std.tasks.PoolTasks } { return work_as_keeper() }
         }
+        provide { std.os.Libc } { close_own_folder() }
         let is_script = false
         let is_for_program = false
         let wanted = ""
@@ -109,9 +114,13 @@ pub fn main() -> u8 {
         // Nobody looks at the commands of a script, so there is always something around them.
         if is_script { is_fenced = true }
         if is_for_program && !is_script { return complain("--json needs --yes: see --help") }
-        if is_script && words.is_empty() { return complain("--yes needs a task: see --help") }
-        if words.len() > 0 && words[0].starts_with("-") {
-            return complain("there is no option ${words[0]}: see --help")
+        let task = std.text.join(words, " ").trim()
+        if is_script && task.is_empty() { return complain("--yes needs a task: see --help") }
+        if task == "--model" || task == "--worktree" { return complain("$task needs a name: see --help") }
+        if task.starts_with("-") { return complain("there is no option ${words[0]}: see --help") }
+        let is_order = words.len() > 0 && ["acp", "help", "setup", "update"].any({ one => one == words[0] })
+        if is_order && (words.len() == 1 || args[0] == words[0] && words[0] != "help") {
+            return complain("${words[0]} stands alone, as in: ichor ${words[0]}. See --help")
         }
         let folder = project_folder() catch { ToolError { why } => return complain(why) }
         let branch = ""
@@ -121,9 +130,9 @@ pub fn main() -> u8 {
             branch = tree.branch.clone()
         }
         let theme = theme_for(std.sys.Stdio.is_tty(1))
-        let .Some(server) = server_to_use(theme, !is_script) else { return 1 }
+        let .Some(server) = server_to_use(theme, !is_script, "") else { return 1 }
+        provide { Environment } { forget_key() }
         let place = server.base.clone()
-        let task = std.text.join(words, " ")
         let began = name_for_now()
         let desk = Desk { server: place, folder: folder.clone(), theme: theme.clone(), is_fenced, began }
         desk.is_for_program = is_for_program
@@ -170,7 +179,9 @@ pub fn main() -> u8 {
 /// Works for an editor. What is not a message of the protocol goes to the output for errors.
 priv fn serve_acp(options: Vec<str>) -> u8
     needs {
+        std.sys.Poll,
         Post,
+        Environment,
         std.tasks.Tasks,
         std.sys.Fs,
         std.sys.Process,
@@ -187,7 +198,10 @@ priv fn serve_acp(options: Vec<str>) -> u8
         if !has_sandbox() { return complain("there is no sandbox on Windows yet") }
         is_fenced = true
     }
-    serve_editor(server_to_use(Theme.none(), false).is_some(), is_fenced)
+    let key = one_line(setting(KEY_SETTING))
+    let is_ready = server_to_use(Theme.none(), false, "").is_some()
+    forget_key()
+    serve_editor(is_ready, is_fenced, key)
 }
 
 /// Finds a model, unless one is wanted by its name, and works until the person has enough.

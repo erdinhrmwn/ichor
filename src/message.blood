@@ -20,6 +20,9 @@ pub struct Message {
     /// What the person or a tool shows along with the words.
     @std.Json(omit_empty)
     pub images: Vec<Image> = []
+    /// What the model thought, under the name by which some servers want it back with every request.
+    @std.Json(omit_empty)
+    pub reasoning_content: Option<str> = .None
 }
 
 /// The wish of the assistant to use a tool.
@@ -72,6 +75,8 @@ pub fn WireUsage.usage(w: WireUsage) -> Usage {
 pub struct Reply {
     pub message: Message
     pub usage: Usage = Usage {}
+    /// The server broke the answer off, as it lets no model write more at once.
+    pub is_cut: bool = false
 }
 
 /// Everything that a model is given at once.

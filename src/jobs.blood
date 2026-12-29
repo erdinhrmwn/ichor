@@ -203,6 +203,7 @@ priv fn work_as_keeper() -> u8
         std.tasks.Task.join_ok(move listening)
     }
     let _ = std.sync.Mutex.into_inner(move asked)
+    straighten_git(order.folder, fence_named(order.fence))
     0
 }
 
@@ -338,7 +339,7 @@ priv fn words_of_news(number: u64, news: News) -> str {
 }
 
 /// Lets the person see and stop what goes on in the background.
-priv fn show_jobs(theme: Theme) needs { Jobs, std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
+priv fn show_jobs(theme: Theme) needs { Stop, Jobs, std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
     loop () {
         let running = Jobs.running()
         if running.is_empty() {

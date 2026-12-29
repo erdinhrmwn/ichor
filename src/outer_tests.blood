@@ -58,3 +58,13 @@ test "a tool of a server needs a yes, and is remembered for the project" {
         assert last_answer(s) == "docs find {\"q\":1}"
     }
 }
+
+test "a server gets no setting of Ichor, however the name is written" {
+    provide { std.sys.Env.Test } {
+        // On Windows this is the same name as the one in capital letters.
+        for name in ["ICHOR_API_KEY", "ichor_api_key", "Ichor_Api_Key"] {
+            std.sys.Env.Test.set(name, "mine")
+            assert filled_in("x$${$name}") == "x"
+        }
+    }
+}
