@@ -100,6 +100,7 @@ priv fn begin_talk(number: u64, id: str, first: jsonrpc.Request, server: Server,
         provide {
             Stop.ByEditor,
             Person.InEditor(number, id.clone(), folder.clone()),
+            TlsRoots.Once,
             http.tls.Live,
             Web.Live,
             Model.Live(server.clone()),

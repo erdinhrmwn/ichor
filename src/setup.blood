@@ -197,6 +197,7 @@ priv fn models_of(theme: Theme, server: Server) -> u64
         provide {
             Keys.Nobody,
             Person.AtTerminal(theme.clone(), "/"),
+            TlsRoots.Once,
             http.tls.Live,
             Web.Live,
             Model.Live(server.clone()),

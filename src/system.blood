@@ -155,6 +155,12 @@ priv fn stay_awake(fd: std.os.Fd) needs { std.os.Libc } {
 }
 
 priv const TCP: i32 = std.os.IPPROTO_TCP
+
+/// Tells the other side at once that something has come. Linux waits with that for 40 milliseconds, and some
+/// small servers do not send the rest of an answer before. It forgets this, so it is said each time.
+priv fn confirm_at_once(fd: std.os.Fd) needs { std.os.Libc } {
+    if std.os.linux() { std.os.set_option(fd, TCP, std.os.TCP_QUICKACK, 1) ?? () }
+}
 /// After so many seconds without a word the other side is asked, again after so many, and so often. A dead
 /// connection is found out about within a minute.
 priv const QUIET_SECONDS: i32 = 15

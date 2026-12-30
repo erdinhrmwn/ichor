@@ -191,6 +191,54 @@ priv fn serve_in_pieces(listener: std.os.Fd, answer: str, size: u64)
     }
 }
 
+/// Reads the head of a request, says this, and answers with how much came after the head.
+priv fn serve_after(listener: std.os.Fd, word: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let peer = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move peer)
+    let all = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(peer, mut all, 4_000)?
+    if !word.is_empty() { std.sys.Net.send(peer, std.bytes.of_str(word))? }
+    let head = std.text.from_utf8_lossy(all.view_of())
+    let asks = head.contains("Expect: 100-continue\r\n") && head.ends_with("\r\n\r\n")
+    let start = all.len()
+    while all.len() < start + 2_000_000 && std.sys.Net.recv_upto(peer, mut all, 65_536)? > 0 {}
+    let answer = "$asks ${all.len() - start}"
+    let whole = "HTTP/1.1 200 OK\r\nContent-Length: ${answer.len()}\r\n\r\n$answer"
+    std.sys.Net.send(peer, std.bytes.of_str(whole))?
+}
+
+@timeout(ms: 30000)
+test "a large body is sent once the server wants it, or says nothing about that" {
+    provide {
+        std.os.Libc,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        std.sys.Dns.Live,
+        std.sys.Env.Test,
+        std.tasks.PoolTasks,
+        http.tls.Live,
+        Web.Live,
+        Person.Willing,
+        Stop.Never,
+    } {
+        let (listener, address) = nearby()?
+        defer std.sys.Net.close_quiet(move listener)
+        let nobody = Listener {}
+        for word in ["HTTP/1.1 100 Continue\r\n\r\n", ""] {
+            scope {
+                let serving = fork { serve_after(listener, word)? }
+                let request = http.ClientRequest.post(address).with_json_body("x".repeat(2_000_000))
+                let answered = try ask_web(request.with_timeout(within(20)), 1_000, mut nobody)
+                assert answered is .Ok(.Some(heard)) && heard.text() == "true 2000000"
+                let _ = std.tasks.Task.join(move serving)
+            }
+        }
+    }
+}
+
 /// Refuses a request as soon as it has seen its head.
 priv fn refuse_early(listener: std.os.Fd, answer: str) needs { std.sys.Net } fails { std.sys.IoError } {
     let peer = std.sys.Net.accept(listener)?
@@ -325,5 +373,50 @@ test "an answer is understood in any pieces, and also when it comes before the e
             assert answered is .Err(.Refused { status: 413, why }) && why == "too large"
             let _ = std.tasks.Task.join(move serving)
         }
+    }
+}
+
+/// Counts how often it is asked, and has no certificates.
+priv layer TlsRoots.Counting: std.sys.TlsRoots, Counter {
+    let asked: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    fn system_roots() -> std.sys.RootSource {
+        let _ = asked.fetch_add(1, .SeqCst)
+        std.sys.RootSource.Der { certs: [] }
+    }
+    fn count() -> u64 { asked.load(.SeqCst) }
+}
+
+priv shareable service Counter { fn count() -> u64 }
+
+@timeout(ms: 30000)
+test "the system is asked only once whom it trusts" {
+    provide {
+        std.os.Libc,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Test,
+        std.sys.Random.Live,
+        std.sys.Dns.Live,
+        std.sys.Env.Test,
+        std.tasks.PoolTasks,
+        TlsRoots.Counting,
+        Person.Willing,
+        Stop.Never,
+    } {
+        let (listener, address) = nearby()?
+        defer std.sys.Net.close_quiet(move listener)
+        let request = http.ClientRequest.get(address.replace("http://", "https://"))
+        provide { TlsRoots.Once, http.tls.Live, Web.Live } {
+            for _ in 0..2 {
+                scope {
+                    let serving = fork { serve_as_proxy(listener, "no encryption")? }
+                    let nobody = Listener {}
+                    let answered = try ask_web(request, 1_000, mut nobody)
+                    assert answered is .Ok(.Some(heard)) && heard.trouble.is_some()
+                    let _ = std.tasks.Task.join(move serving)
+                }
+            }
+        }
+        assert Counter.count() == 1
     }
 }

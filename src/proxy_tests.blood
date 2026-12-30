@@ -43,11 +43,12 @@ test "a proxy is read from its address, or it is said what is wrong" {
 
 test "the settings are those of other programs" {
     provide { std.sys.Env.Test } {
-        std.sys.Env.Test.set("HTTP_PROXY", "http://evil.example")
+        // To Windows, large and small letters are the same.
+        if !(std.os.target() is .Windows) { std.sys.Env.Test.set("HTTP_PROXY", "http://evil.example") }
         std.sys.Env.Test.set("ALL_PROXY", "http://all.example")
         assert proxies_here().bare == "http://all.example"
-        std.sys.Env.Test.set("https_proxy", "http://small.example")
         std.sys.Env.Test.set("HTTPS_PROXY", "http://large.example")
+        std.sys.Env.Test.set("https_proxy", "http://small.example")
         assert proxies_here().safe == "http://small.example"
     }
 }

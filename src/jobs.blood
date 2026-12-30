@@ -190,7 +190,11 @@ priv fn work_as_keeper() -> u8
 {
     let line = read_line_of(LONGEST_ORDER) ?? ""
     let order = std.json.decode<KeeperOrder>(line) catch { std.json.Bad { .. } => return 1 }
-    let started = try spawn_fenced(order.folder, order.line, fence_named(order.fence))
+    let fence = fence_named(order.fence)
+    let started = try {
+        check_sandbox(order.folder, fence)?
+        spawn_fenced(order.folder, order.line, fence)?
+    }
     let asked: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
     let is_open: std.sync.Atomic<bool> = std.sync.Atomic.new(true)
     scope {

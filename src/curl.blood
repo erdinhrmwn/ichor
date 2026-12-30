@@ -7,9 +7,13 @@ namespace ichor
 priv const OPENING: u64 = 20_000
 /// So many bytes are taken at once.
 priv const SIP: u64 = 65_536
+/// The server is asked first whether it wants a body that is larger, and gets so many nanoseconds to say so.
+/// When it refuses and hangs up while that is sent, not every system passes on what it has said.
+priv const LARGE_BODY: u64 = 1_000_000
+priv const TIME_TO_SAY_SO: u64 = 1_000_000_000
 /// So many connections are kept that nobody uses, and for so many nanoseconds.
 priv const MOST_KEPT: u64 = 4
-priv const KEPT_FOR: u64 = 60_000_000_000
+priv const KEPT_FOR: u64 = 300_000_000_000
 priv const MILLI: u64 = 1_000_000
 
 /// What it takes to reach a server.
@@ -46,6 +50,9 @@ priv struct Transfer {
     /// What is to be sent, and how much of it is on its way.
     out: std.bytes.Bytes = std.bytes.Bytes.new()
     sent: u64 = 0
+    /// A large body that waits for the server to want it, or until then.
+    held: std.bytes.Bytes = std.bytes.Bytes.new()
+    held_until: u64 = 0
     /// What came, and was not understood yet.
     rx: std.bytes.Bytes = std.bytes.Bytes.new()
     /// Nothing until the head of the answer is there.
@@ -90,7 +97,7 @@ priv fn cut(move link: Link) needs { http.Tls, std.sys.Net } {
 
 /// Begins a request. An earlier one is given up.
 pub fn Curl.begin(mut c: Curl, request: http.ClientRequest, proxies: Proxies)
-    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns }
+    needs { std.os.Libc, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns }
     fails { Trouble }
 {
     c.leave()
@@ -101,8 +108,7 @@ pub fn Curl.begin(mut c: Curl, request: http.ClientRequest, proxies: Proxies)
     let opening = std.num.min(request.timeout.connect_ms * MILLI, limit)
     let t = Transfer { request: request.clone(), open_end: now + opening, end: now + limit }
     if c.take_kept(route) {
-        t.stage = .Talking
-        t.out = words_of_request(request, route)?
+        t.start_talking(route, now)?
         c.t = .Some(t)
         return
     }
@@ -119,7 +125,7 @@ pub fn Curl.begin(mut c: Curl, request: http.ClientRequest, proxies: Proxies)
 
 /// Takes a connection to the same server that is still alive.
 priv fn Curl.take_kept(mut c: Curl, route: Route) -> bool
-    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    needs { std.os.Libc, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock }
 {
     let now = std.sys.Clock.now()
     let others: Vec<Link> = Vec.new_linear()
@@ -268,7 +274,7 @@ priv fn Curl.step(mut c: Curl, mut out: Vec<Tiding>)
             let greeted = http.Tls.handshake_within(c.going[0].streams[0], .Some(GLANCE)) catch {
                 problem => fail trouble_of(problem)
             }
-            if greeted.is_some() { c.start_talking(mut t)? }
+            if greeted.is_some() { t.start_talking(c.going[0].route, std.sys.Clock.now())? }
         }
         .Talking => c.talk(mut t, mut out)?
     }
@@ -305,12 +311,12 @@ priv fn Curl.finish_dialing(mut c: Curl, mut t: Transfer)
         t.out = proxy.words_for(route.url)
         return
     }
-    if is_safe { c.greet(mut t)? } else { c.start_talking(mut t)? }
+    if is_safe { c.greet(mut t)? } else { t.start_talking(c.going[0].route, std.sys.Clock.now())? }
 }
 
 /// Lets a proxy open the way. After that it only passes on what it cannot read.
 priv fn Curl.ask_proxy(mut c: Curl, mut t: Transfer)
-    needs { http.Tls, std.sys.Net, std.sys.Poll }
+    needs { std.os.Libc, http.Tls, std.sys.Net, std.sys.Poll }
     fails { Trouble }
 {
     let is_asked = c.send(mut t)?
@@ -362,18 +368,26 @@ priv fn Curl.greet(mut c: Curl, mut t: Transfer)
     t.stage = .Greeting
 }
 
-priv fn Curl.start_talking(mut c: Curl, mut t: Transfer) fails { Trouble } {
+priv fn Transfer.start_talking(mut t: Transfer, route: Route, now: u64) fails { Trouble } {
+    let body = bytes_of_body(t.request.body)
     t.stage = .Talking
-    t.out = words_of_request(t.request, c.going[0].route)?
     t.sent = 0
+    t.out = head_of_request(t.request, route, body.len())?
+    if body.len() > LARGE_BODY {
+        t.held.push_bytes(body)
+        t.held_until = now + TIME_TO_SAY_SO
+    } else {
+        t.out.push_bytes(body)
+    }
 }
 
 /// Sends what is left of the request and takes what comes, which can be at once: a server may refuse a large
 /// request before it has all of it.
 priv fn Curl.talk(mut c: Curl, mut t: Transfer, mut out: Vec<Tiding>)
-    needs { http.Tls, std.sys.Net, std.sys.Poll }
+    needs { std.os.Libc, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock }
     fails { Trouble }
 {
+    if !t.held.is_empty() && std.sys.Clock.now() >= t.held_until { t.let_go() }
     let sending = try c.send(mut t)
     let is_sent = sending is .Ok(true)
     let _ = c.wait(std.sys.Interest.of(if is_sent { .Readable } else { .Writable }))
@@ -382,12 +396,16 @@ priv fn Curl.talk(mut c: Curl, mut t: Transfer, mut out: Vec<Tiding>)
     let is_open = receiving is .Ok(true)
     if t.framing.is_none() {
         let head_only = t.request.method == .Head
-        if head_in(mut t.rx, head_only)? is .Some(head) {
+        let before = t.rx.len()
+        let found = head_in(mut t.rx, head_only)?
+        // It has said that it wants the rest.
+        if found.is_none() && t.rx.len() < before { t.let_go() }
+        if found is .Some(head) {
             t.framing = .Some(head.framing)
             if head.framing is .Sized { len } { t.left = len }
             let headers = headers_in(head.headers)
             let says_close = std.text.lower(headers.get("Connection") ?? "").contains("close")
-            t.may_keep = head.minor == 1 && !says_close && is_sent
+            t.may_keep = head.minor == 1 && !says_close && is_sent && t.held.is_empty()
             out.push(.Opened { status: head.status.to_u64(), headers })
         }
     }
@@ -405,6 +423,18 @@ priv fn Curl.talk(mut c: Curl, mut t: Transfer, mut out: Vec<Tiding>)
         fail Trouble { why: what, may_pass: true }
     }
     if sending is .Err(problem) && t.framing.is_none() && t.rx.is_empty() { fail problem.clone() }
+}
+
+/// Sends the body that was held back.
+priv fn Transfer.let_go(mut t: Transfer) {
+    if t.held.is_empty() { return }
+    // What is left of the head goes first.
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(t.out.view_of()[t.sent..])
+    rest.push_bytes(t.held.view_of())
+    t.out = rest
+    t.sent = 0
+    t.held = std.bytes.Bytes.new()
 }
 
 /// Takes the part of the answer that has come. True when that was the end of it.
@@ -456,7 +486,7 @@ priv fn Curl.send(mut c: Curl, mut t: Transfer) -> bool needs { http.Tls, std.sy
 
 /// Takes what has come, and waits for it no longer than that. False when the other side has hung up.
 priv fn Curl.receive(mut c: Curl, mut t: Transfer, wait: u64) -> bool
-    needs { http.Tls, std.sys.Net }
+    needs { std.os.Libc, http.Tls, std.sys.Net }
     fails { Trouble }
 {
     let patience = wait
@@ -510,7 +540,10 @@ priv fn Link.flush(w: Link) -> bool needs { http.Tls } fails { Trouble } {
 }
 
 /// What has come. Nothing when there is nothing yet, and no bytes when the other side has hung up.
-priv fn Link.read(w: Link, wait: u64) -> Option<Vec<u8>> needs { http.Tls, std.sys.Net } fails { Trouble } {
+priv fn Link.read(w: Link, wait: u64) -> Option<Vec<u8>>
+    needs { http.Tls, std.os.Libc, std.sys.Net }
+    fails { Trouble }
+{
     if w.streams.len_linear() > 0 {
         return http.Tls.read_within(w.streams[0], SIP, .Some(wait)) catch {
             problem => {
@@ -526,6 +559,7 @@ priv fn Link.read(w: Link, wait: u64) -> Option<Vec<u8>> needs { http.Tls, std.s
         std.sys.IoError { kind: .WouldBlock, .. } => return .None
         std.sys.IoError { kind, .. } => fail Trouble { why: words_of_failure(kind), may_pass: true }
     }
+    confirm_at_once(w.fds[0])
     .Some(std.bytes.Bytes.into_vec(move bytes))
 }
 
@@ -563,8 +597,10 @@ priv fn headers_in(text: str) -> http.ClientHeaders {
     out
 }
 
-/// The whole request. Through a proxy without encryption, that has to be told the whole address.
-priv fn words_of_request(request: http.ClientRequest, route: Route) -> std.bytes.Bytes fails { Trouble } {
+/// What stands before the body. Through a proxy without encryption, that has to be told the whole address.
+priv fn head_of_request(request: http.ClientRequest, route: Route, length: u64) -> std.bytes.Bytes
+    fails { Trouble }
+{
     let headers = ""
     for one in request.headers.entries() {
         headers.push("${one.name}: ${std.text.from_utf8_lossy(one.value)}\r\n")
@@ -578,17 +614,16 @@ priv fn words_of_request(request: http.ClientRequest, route: Route) -> std.bytes
     if request.body.default_content_type() is .Some(kind) && !request.headers.contains("Content-Type") {
         headers.push("Content-Type: $kind\r\n")
     }
-    let body = bytes_of_body(request.body)
-    let head = http.format_request_head(request.method, url, "*/*", headers, body.len(), true) catch {
+    if length > LARGE_BODY { headers.push("Expect: 100-continue\r\n") }
+    let head = http.format_request_head(request.method, url, "*/*", headers, length, true) catch {
         _ => fail Trouble { why: "the request cannot be sent like this" }
     }
-    let out = std.bytes.Bytes.with_capacity(head.len() + start.len() + body.len())
+    let out = std.bytes.Bytes.with_capacity(head.len() + start.len())
     // Behind the method stands only the path.
     let target = (head.find(" ") ?? 0) + 1
     out.push_str(head[0..target])
     out.push_str(start)
     out.push_str(head[target..])
-    out.push_bytes(body)
     out
 }
 

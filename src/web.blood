@@ -37,6 +37,21 @@ pub layer Web.Live: Web
     fn leave() { std.sync.Mutex.with(curl) { mut c => c.leave() } }
 }
 
+/// Asks the system once whom it trusts to vouch for servers. On a Mac that takes longer than all the rest of
+/// opening a connection.
+pub layer TlsRoots.Once: std.sys.TlsRoots needs { std.sys.TlsRoots } {
+    let known: std.sync.Mutex<Option<std.sys.RootSource>> = std.sync.Mutex.new(.None)
+
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        std.sync.Mutex.with(known) { mut k =>
+            if k is .Some(roots) { return roots.clone() }
+            let roots = std.sys.TlsRoots.system_roots()?
+            k = .Some(roots.clone())
+            roots
+        }
+    }
+}
+
 priv fn new_curl() -> std.sync.Mutex<Curl> needs { std.sys.Poll } fails { std.sys.IoError } {
     std.sync.Mutex.new(Curl.open()?)
 }

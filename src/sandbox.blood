@@ -35,7 +35,7 @@ priv fn has_sandbox() -> bool { !(std.os.target() is .Windows) }
 
 /// A shell with this line. Fails when a sandbox is wanted and there is none: then the command does not run.
 priv fn shell_with(folder: str, line: str, fence: Fence) -> std.sys.Command
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    needs { std.sys.Fs, std.sys.Env }
     fails { ToolError }
 {
     if fence == .Open { return command_of(shell_words(line)) }
@@ -47,7 +47,6 @@ priv fn shell_with(folder: str, line: str, fence: Fence) -> std.sys.Command
         }
         .Linux => {
             let words = words_for_linux(folder, home(), internet)
-            check_bubblewrap(words)?
             for word in ["/bin/sh", "-c", line.clone()] { words.push(word.clone()) }
             command_of(words)
         }
@@ -119,6 +118,8 @@ priv fn no_internet_for_macos(folders: Vec<str>) -> str {
 
 /// The program that makes a sandbox on Linux, which every distribution has.
 priv const BUBBLEWRAP: str = "bwrap"
+/// How its own complaints begin.
+priv const BUBBLEWRAP_SAYS: str = "bwrap: "
 
 /// What bubblewrap is told. The command gets a view of the files in which secrets are empty, and it sees no
 /// other processes, as these could have keys in their environment.
@@ -156,7 +157,8 @@ priv fn words_for_linux(folder: str, home: str, internet: bool) -> Vec<str> need
         }
     }
 
-    let hidden = secret_files_below(folder)
+    let hidden: Vec<str> = []
+    add_secret_files(folder, mut hidden)
     if !home.is_empty() {
         hidden.push("$home/.config/ichor/.env")
         for place in SECRET_PLACES { hidden.push("$home/$place") }
@@ -184,26 +186,29 @@ priv fn bind(mut words: Vec<str>, how: str, from: str, to: str) {
 }
 
 /// Files in the project that hold secrets by their name, also those that Git ignores.
-priv fn secret_files_below(folder: str) -> Vec<str> needs { std.sys.Fs } {
-    let out: Vec<str> = []
+priv fn add_secret_files(folder: str, mut out: Vec<str>) needs { std.sys.Fs } {
     for entry in std.sys.Fs.list(folder) ?? [] {
         let path = "$folder/${entry.name}"
         if entry.kind == .Dir {
             // Those have tens of thousands of files, and none that somebody keeps a secret in.
             if entry.name != "node_modules" && entry.name != ".git" {
-                for file in secret_files_below(path) { out.push(file.clone()) }
+                add_secret_files(path, mut out)
             }
         } else if entry.name.starts_with(".env") && is_secret(path) {
             out.push(path)
         }
     }
-    out
 }
 
 /// Whether the sandbox can be made here, tried with a command that does nothing. Without it, what a person
-/// sees would only be the exit status of the wrong program.
-priv fn check_bubblewrap(words: Vec<str>) needs { std.sys.Process } fails { ToolError } {
-    let trial = words.clone()
+/// sees would only be the exit status of the wrong program. A trial takes as long as a short command, so it
+/// is made only when one has failed, or when nobody waits for it.
+priv fn check_sandbox(folder: str, fence: Fence)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { ToolError }
+{
+    if fence == .Open || !std.os.linux() { return }
+    let trial = words_for_linux(folder, home(), fence == .Online)
     trial.push("/bin/true")
     let command = command_of(trial)
     command.stderr = .Capture

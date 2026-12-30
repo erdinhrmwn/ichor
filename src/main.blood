@@ -145,6 +145,7 @@ pub fn main() -> u8 {
                 provide {
                     Stop.AtCtrlC,
                     Person.InLines(folder),
+                    TlsRoots.Once,
                     http.tls.Live,
                     Web.Live,
                     Model.Live(server.clone()),
@@ -157,6 +158,7 @@ pub fn main() -> u8 {
                     Stop.AtCtrlC,
                     Keys.Nobody,
                     Person.InScript(theme),
+                    TlsRoots.Once,
                     http.tls.Live,
                     Web.Live,
                     Model.Live(server.clone()),
@@ -171,6 +173,7 @@ pub fn main() -> u8 {
                     Keys.Live,
                     Stop.AtCtrlC,
                     Person.AtTerminal(theme, folder),
+                    TlsRoots.Once,
                     http.tls.Live,
                     Web.Live,
                     Model.Live(server.clone()),
@@ -208,6 +211,7 @@ priv fn on_the_way(is_wanted: bool) -> u8
             Stop.AtCtrlC,
             Keys.Nobody,
             Person.InScript(theme_for(std.sys.Stdio.is_tty(1))),
+            TlsRoots.Once,
             http.tls.Live,
             Web.Live,
         } {

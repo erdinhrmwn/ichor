@@ -232,6 +232,7 @@ priv fn work_as_helper() -> u8
         provide {
             Stop.AtCtrlC,
             Person.OnPipe,
+            TlsRoots.Once,
             http.tls.Live,
             Web.Live,
             Model.Live(move server),

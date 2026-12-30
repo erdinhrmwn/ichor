@@ -71,7 +71,10 @@ priv fn spawn_fenced(folder: str, line: str, fence: Fence) -> std.sys.IoChild
         ..std.sys.SpawnOptions.piped()
     }
     std.sys.spawn_io(command, how) catch {
-        std.sys.IoError { kind, .. } => fail ToolError { why: "it did not start: $kind" }
+        std.sys.IoError { kind, .. } => {
+            check_sandbox(folder, fence)?
+            fail ToolError { why: "it did not start: $kind" }
+        }
     }
 }
 
@@ -97,6 +100,8 @@ priv fn run_fenced(folder: str, line: str, fence: Fence) -> (str, str)
     Stop.let_end()
 
     let output = middle_out(std.text.from_utf8_lossy(written.view_of()))
+    // Those are words of the sandbox itself, or of a command that has the same ones.
+    if output.starts_with(BUBBLEWRAP_SAYS) { check_sandbox(folder, fence)? }
     match end {
         .Exited(exit) => (output, words_of_exit(exit))
         .TooMuch => (output, "stopped as it wrote too much")
