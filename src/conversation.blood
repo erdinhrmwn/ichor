@@ -25,6 +25,8 @@ pub struct Desk {
     pub branch: str = ""
     /// Whether a program reads what it writes.
     pub is_for_program: bool = false
+    /// Whether nobody watches. What it writes may end up in a log then, which others read.
+    pub is_script: bool = false
     /// What the person finds in the input next.
     pub draft: str = ""
 }
@@ -458,7 +460,7 @@ priv fn fullness(session: Session) -> str {
 
 /// Where it works with what.
 priv fn facts(theme: Theme, desk: Desk, session: Session) -> str {
-    let server = noted(theme, "server", host_of(desk.server))
+    let server = if desk.is_script { "" } else { noted(theme, "server", host_of(desk.server)) }
     let model = noted(theme, "model", session.model_name())
     let folder = noted(theme, "folder", desk.folder)
     let rules = if session.has_rules() { noted(theme, "rules", "AGENTS.md") } else { "" }

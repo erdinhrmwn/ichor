@@ -49,6 +49,9 @@ pub layer Person.InLines(move folder: str): Person needs { std.sys.Stdio } {
             .Changed { change, .. } => {
                 if line_of_question(folder, .Change(change.clone())) is .Some(line) { say_line(line) }
             }
+            .HelpersBegin(titles) => {
+                for title in titles { say_line(EventLine { kind: "agent", text: .Some(title.clone()) }) }
+            }
             other => if line_of_event(other) is .Some(line) { say_line(line) }
         }
     }
@@ -88,6 +91,11 @@ priv fn line_of_event(event: Event) -> Option<EventLine> {
             kind: "refused"
             tool: .Some(tool.name())
             text: .Some(why.clone())
+        })
+        .Reported { title, tokens, .. } => .Some(EventLine {
+            kind: "report"
+            text: .Some(title.clone())
+            tokens: .Some(tokens)
         })
         .AsksAgain { why, .. } => .Some(EventLine { kind: "lost", text: .Some(why.clone()) })
         .Switches { model, why } => .Some(EventLine {

@@ -36,3 +36,10 @@ test "a file keeps the line ends of Windows" {
         assert plan_edit("/project", given)?.0.after == "1\r\n2\r\nthree\r\n"
     }
 }
+
+test "nobody is told that there is a sandbox where there is none" {
+    let is_windows = std.os.target() is .Windows
+    assert about_fence(true).starts_with("on:") == !is_windows
+    assert about_fence(true).contains("no command runs") == is_windows
+    assert about_fence(false).starts_with("off:")
+}

@@ -240,8 +240,11 @@ For programs that start Ichor, add `--json`. Each line is then one event:
 | `text` | what the model says |
 | `tool`, `change`, `command` | what it does |
 | `output`, `check` | what a command, a check or a hook wrote |
+| `agent`, `report` | the title of an [agent](#send-out-agents) that was sent out, and that it is back |
 | `refused` | what it was not allowed to do, or what did not work |
 | `lost`, `model` | that the connection was lost, or that the spare model goes on |
 | `end` | how it ended: `answered`, `stopped`, `limit` or `failed`. It is always the last line |
+
+Neither form names your server, so that you can keep the output in a log. An error of the connection may name it, though.
 
 More kinds may come later, so skip those that you do not know. The exit status is 0 when the task was answered.

@@ -11,15 +11,20 @@ test "programs are told each event in one line" {
             assert Person.allow(.Change(change)) == .Yes
             assert Person.allow(.Start { command: "ls", fence: .Open, stays: false }) == .No
             assert Person.allow(.Start { command: "ls", fence: .Sandbox, stays: false }) == .Yes
+            Person.tell(.HelpersBegin(["One", "Two"]))
+            Person.tell(.Reported { title: "One", steps: 2, tokens: 900 })
         }
         say_end(.Ok(.Some(.Answered("x"))), Usage { prompt_tokens: 5, completion_tokens: 2 })
         say_end(.Err(ModelError.Unreachable("no route")), Usage {})
         let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
-        assert lines.len() == 5
+        assert lines.len() == 8
         assert lines[0] == "{\"type\":\"text\",\"text\":\"Two\\nlines.\"}"
         assert lines[1] == "{\"type\":\"change\",\"path\":\"src/a.txt\"}"
         assert lines[2] == "{\"type\":\"command\",\"command\":\"ls\"}"
-        assert lines[3].contains("\"end\":\"answered\"") && lines[3].contains("\"tokens\":7")
-        assert lines[4].contains("\"end\":\"failed\"") && lines[4].contains("no route")
+        assert lines[3] == "{\"type\":\"agent\",\"text\":\"One\"}"
+        assert lines[4] == "{\"type\":\"agent\",\"text\":\"Two\"}"
+        assert lines[5] == "{\"type\":\"report\",\"text\":\"One\",\"tokens\":900}"
+        assert lines[6].contains("\"end\":\"answered\"") && lines[6].contains("\"tokens\":7")
+        assert lines[7].contains("\"end\":\"failed\"") && lines[7].contains("no route")
     }
 }

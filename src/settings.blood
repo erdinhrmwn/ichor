@@ -93,7 +93,10 @@ priv fn choose_effort(theme: Theme, now: Effort) -> Effort
     all[number]
 }
 
+priv const NO_SANDBOX: str = "none on Windows yet, so no command runs"
+
 /// What a person has to know about the commands of a session.
 priv fn about_fence(is_fenced: bool) -> str {
+    if is_fenced && !has_sandbox() { return NO_SANDBOX }
     if is_fenced { "on: commands are kept in the project" } else { "off: a command can do what you can" }
 }

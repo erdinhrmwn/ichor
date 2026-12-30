@@ -136,6 +136,7 @@ pub fn main() -> u8 {
         let began = name_for_now()
         let desk = Desk { server: place, folder: folder.clone(), theme: theme.clone(), is_fenced, began }
         desk.is_for_program = is_for_program
+        desk.is_script = is_script
         desk.branch = branch
         try {
             if is_for_program {
