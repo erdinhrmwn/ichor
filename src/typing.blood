@@ -23,6 +23,8 @@ pub struct Typing {
     priv editor: Editor
     /// Lines that were sent, and that the model has not got yet.
     priv sent: Vec<SentLine> = []
+    /// Whether nothing should move.
+    priv is_still: bool = false
     /// When the last key came.
     priv latest: u64 = 0
     /// Letters that would only finish an answer, and those of them that have come.
@@ -117,6 +119,11 @@ pub fn Typing.press(mut t: Typing, key: Key) {
         }
         // Ctrl-C comes as a signal, and the others mean something only between two tasks.
         .Cancel | .Leave | .NextMode | .ClearScreen | .PasteImage | .Other => {}
+        // The last line that nobody has got yet comes back, to be changed or thrown away.
+        .Up if t.editor.text.is_empty() && !t.sent.is_empty() => {
+            t.editor.show(t.sent[t.sent.len() - 1].text)
+            t.sent = t.sent.slice(0, t.sent.len() - 1)
+        }
         other => t.editor.press(other)
     }
 }
@@ -135,23 +142,31 @@ pub fn Typing.take(mut t: Typing) -> Vec<str> {
 }
 
 /// Whether something moves in the rows below.
-pub fn Typing.is_moving(t: Typing) -> bool { t.is_on() && !t.sent.is_empty() }
+pub fn Typing.is_moving(t: Typing) -> bool { t.is_on() && !t.is_still && !t.sent.is_empty() }
+
+/// Whether Up takes a line back.
+pub fn Typing.can_take_back(t: Typing) -> bool { t.is_on() && t.editor.text.is_empty() && !t.sent.is_empty() }
 
 /// A line that waits. The model gets it with its next step, and Ichor gets a command when the task is over.
-priv fn waiting_row(theme: Theme, line: SentLine, place: u64, width: u64, now: u64) -> str {
+priv fn waiting_row(
+    theme: Theme,
+    line: SentLine,
+    place: u64,
+    width: u64,
+    now: u64,
+    is_still: bool,
+) -> str {
     let name = if is_for_ichor(line.text) { "then" } else { "next" }
     let words = fitting(line.text, std.num.max(width, 2 * MARGIN) - MARGIN)
     if theme.plain.is_empty() { return "${in_margin(name)}$words" }
 
     let age = now - std.num.min(line.at, now)
-    if age < FRESH {
-        let stamp = " ${std.text.ascii_upper_str(name)} "
-        let gap = " ".repeat(MARGIN - stamp.len())
-        return "${theme.label}$stamp${theme.plain}$gap${theme.strong}$words${theme.plain}"
+    if age < FRESH && !is_still {
+        return "${stamped(theme, name)}${theme.strong}$words${theme.plain}"
     }
     // Each row is one beat behind the one above, so that several of them move like a wave.
     let beat = (age / BEAT + RUNNING.len() - place % RUNNING.len()) % RUNNING.len()
-    let sign = "${theme.accent}${RUNNING[beat]}${theme.plain}"
+    let sign = "${theme.accent}${RUNNING[if is_still { 2 } else { beat }]}${theme.plain}"
     "${theme.quiet}$name${theme.plain} $sign ${theme.quiet}$words${theme.plain}"
 }
 
@@ -169,7 +184,7 @@ pub fn Typing.take_all(mut t: Typing) -> LeftOver {
 pub fn Typing.rows(t: Typing, theme: Theme, width: u64, now: u64) -> (Vec<str>, Option<TypingSpot>) {
     let out: Vec<str> = []
     let shown = std.num.min(t.sent.len(), MOST_WAITING)
-    for i in 0..shown { out.push(waiting_row(theme, t.sent[i], i, width, now)) }
+    for i in 0..shown { out.push(waiting_row(theme, t.sent[i], i, width, now, t.is_still)) }
     let more = t.sent.len() - shown
     if more > 0 { out.push("${theme.quiet}${in_margin("")}$more more${theme.plain}") }
     if t.editor.text.is_empty() { return (out, .None) }

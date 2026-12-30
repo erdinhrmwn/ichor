@@ -40,6 +40,7 @@ priv fn run_hooks(folder: str, hooks: Vec<str>, name: str, value: str, fence: Fe
     let trouble = ""
     for command in hooks {
         let line = if name.is_empty() { command.clone() } else { with_setting(name, value, command) }
+        Person.tell(.Looks(command.clone()))
         let done = run_timed(folder, line, fence) catch {
             ToolError { why } => {
                 Person.tell(.Failed { tool: .Run, why: "$command: $why" })

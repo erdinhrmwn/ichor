@@ -290,7 +290,7 @@ priv fn tell_editor(id: str, folder: str, number: u64, mut t: Telling, event: Ev
         .LeavesOut { .. } => {}
         .SumsUp => notice(id, "Summing up", "the conversation got long")
         .TakesNoEffort => notice(id, "Thinking", "the server does not take a wish for that")
-        .Reported { .. } | .Looks(_) | .Spent { .. } => {}
+        .Reported { .. } | .Looks(_) | .Writes(_) | .Helps { .. } | .Spent { .. } | .Did { .. } => {}
         .TaskBegins | .Waits(_) | .Passes | .Goes | .Ends | .AllChecked => {}
     }
 }

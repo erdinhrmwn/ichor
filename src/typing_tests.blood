@@ -24,6 +24,24 @@ test "lines that are sent wait for the model, and commands for the end" {
     assert t.is_empty()
 }
 
+test "Up takes back the last line that nobody has got yet" {
+    let t = typed([.Text("one"), .Enter, .Text("two"), .Enter, .Up])
+    assert t.editor.text == "two" && t.sent.len() == 1
+    // With words in the line it moves the cursor, as always.
+    t.press(.Up)
+    assert t.editor.text == "two" && t.sent.len() == 1
+    t.press(.Text("!"))
+    t.press(.Enter)
+    assert t.take() == ["one", "two!"]
+}
+
+test "nothing moves when that is not wanted" {
+    let t = typed([.Text("one"), .Enter])
+    t.is_still = true
+    let first = t.rows(Theme.simple(), 40, 0).0
+    for i in 0..8 { assert t.rows(Theme.simple(), 40, i * BEAT).0 == first }
+}
+
 test "what is written is shown below, with the cursor in it" {
     let t = typed([.Text("one"), .Enter, .Text("abc"), .Left])
     let (rows, spot) = t.rows(Theme.none(), 40, 0)

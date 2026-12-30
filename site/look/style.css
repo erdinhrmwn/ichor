@@ -99,7 +99,7 @@ h1, h2, h3 { font-weight: 700; line-height: 1.3; text-wrap: balance; }
 /* The session looks as it does in a terminal */
 .session { padding: 1.4rem clamp(1rem, 2vw, 1.7rem) 1.8rem; background: var(--ground); font-size: 0.875rem; line-height: 1.65; }
 .session p { margin: 0; }
-.quiet, .session .answer, .session .card-end { color: var(--soft); }
+.quiet, .session .card-middle, .session .card-end { color: var(--soft); }
 .session .task { font-weight: 700; }
 .session .sign, .session .card-top b { color: var(--blood-text); }
 .session .verb { display: inline-block; min-width: 7ch; }
@@ -109,7 +109,9 @@ h1, h2, h3 { font-weight: 700; line-height: 1.3; text-wrap: balance; }
 .card { position: relative; margin-top: 1.3rem; padding-left: 2ch; }
 .card::before { content: ""; position: absolute; inset: 0.8em auto 0.8em 0; width: 1.4ch; border: 1px solid #6b6861; border-right: 0; border-radius: 0.35em 0 0 0.35em; }
 .card-top b { margin-right: 1ch; }
-.card-end { min-height: 1.65em; }
+.card-middle { position: relative; }
+.card-middle::before { content: ""; position: absolute; left: -2ch; top: 0.8em; width: 1.4ch; border-top: 1px solid #6b6861; }
+.allow, .failed { padding: 0 1ch; background: var(--blood); color: #fff; font-weight: 700; text-transform: uppercase; }
 .session .says { margin-top: 1.3rem; }
 .asks { margin-top: 0.2rem; }
 .asks ul { margin: 0; padding: 0 0 0 8ch; list-style: none; }

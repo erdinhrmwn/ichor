@@ -39,7 +39,13 @@ priv struct HelperArguments {
 
 /// What came of an agent.
 @derive(std.Json)
-pub struct Report { pub words: str, pub used: Usage, pub steps: u64 }
+pub struct Report {
+    pub words: str
+    pub used: Usage
+    pub steps: u64
+    /// Whether it found an answer.
+    pub is_good: bool = false
+}
 
 /// Lets agents work. A session asks for them, and does not know how they are run.
 pub service Helpers {
@@ -86,8 +92,9 @@ priv linear struct Helping {
     is_over: bool
     /// Which of the tasks it has.
     number: u64
-    /// What it has used so far.
+    /// What it has used so far, and what it looks at.
     tokens: u64
+    looks_at: str
 }
 
 /// Starts Ichor again for each task, with the same server.
@@ -140,7 +147,7 @@ priv fn start_helping(order: Order, number: u64) -> Helping
     child.write_all("${std.json.encode(order)}\n") ?? ()
     child.close_stdin()
     let rest = std.bytes.Bytes.new()
-    Helping { child: move child, rest, report: .None, is_over: false, number, tokens: 0 }
+    Helping { child: move child, rest, report: .None, is_over: false, number, tokens: 0, looks_at: "" }
 }
 
 /// Keeps the person informed until all have ended, or have had their time to stop.
@@ -148,7 +155,6 @@ priv fn watch_helpers(mut running: Vec<Helping>)
     needs { Person, Stop, std.sys.Process, std.sys.Clock }
 {
     let last: Option<u64> = .None
-    let spent: u64 = 0
     loop () {
         let left: u64 = 0
         for i in 0..running.len_linear() {
@@ -168,12 +174,6 @@ priv fn watch_helpers(mut running: Vec<Helping>)
         for i in 0..running.len_linear() {
             if !running[i].is_over { listen_to(mut running[i], GLANCE / left) }
         }
-        let tokens: u64 = 0
-        for i in 0..running.len_linear() { tokens += running[i].tokens }
-        if tokens != spent {
-            spent = tokens
-            Person.tell(.Spent { tokens })
-        }
         continue()
     }
 }
@@ -185,12 +185,19 @@ priv fn listen_to(mut one: Helping, patience: u64) needs { Person } {
         std.sys.IoError { .. } => 0
     }
     if count == 0 { one.is_over = true }
+    let has_news = count == 0
     while take_line(mut one.rest) is .Some(line) {
         let said = std.json.decode<HelperLine>(line) ?? HelperLine {}
-        if !said.looks_at.is_empty() { Person.tell(.Looks(said.looks_at)) }
+        if !said.looks_at.is_empty() { one.looks_at = said.looks_at.clone() }
         if said.tokens > 0 { one.tokens = said.tokens }
         if said.report.is_some() { one.report = said.report.clone() }
+        has_news = true
     }
+    if !has_news { return }
+    let state: HelperState = if one.is_over { .Failed } else { .Working }
+    if one.report is .Some(report) { state = if report.is_good { .Reported } else { .Failed } }
+    let (number, tokens) = (one.number, one.tokens)
+    Person.tell(.Helps { number, looks_at: one.looks_at.clone(), tokens, state })
 }
 
 /// How Ichor is told that it is a helping agent.
@@ -261,7 +268,7 @@ priv fn help(move h: Session, task: str) -> Report
 {
     h.begin(task)
     match h.look_until_done() {
-        .Ok(.Answered(words)) => h.report(words)
+        .Ok(.Answered(words)) => Report { is_good: true, ..h.report(words) }
         .Ok(.Stopped) => h.report("The person stopped it.")
         .Ok(_) => h.report("It ran out of time. Its last words: ${h.last_words()}")
         .Err(problem) => h.report("It failed: ${words_of(problem)}")

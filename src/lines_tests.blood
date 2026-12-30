@@ -12,7 +12,7 @@ test "programs are told each event in one line" {
             assert Person.allow(.Start { command: "ls", fence: .Open, stays: false }) == .No
             assert Person.allow(.Start { command: "ls", fence: .Sandbox, stays: false }) == .Yes
             Person.tell(.HelpersBegin(["One", "Two"]))
-            Person.tell(.Reported { title: "One", steps: 2, tokens: 900 })
+            Person.tell(.Reported { title: "One", steps: 2, tokens: 900, is_good: true })
         }
         say_end(.Ok(.Some(.Answered("x"))), Usage { prompt_tokens: 5, completion_tokens: 2 })
         say_end(.Err(ModelError.Unreachable("no route")), Usage {})

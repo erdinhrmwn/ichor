@@ -154,10 +154,10 @@ test "whatever a command writes can be shown" (seed: u64, mut t: std.Tape) {
     let pieces = ["\x1b[31m", "\x1b]0;x\x07", "\r", "\n", "\x00", "日本", "word ", "👨‍👩‍👧"]
     for _ in 0..TRIES {
         let (text, width) = (messy(mut t, pieces, 40), 20 + t.pick(80))
-        assert !output_card(Theme.none(), text, "done", width).contains("\x1b")
+        assert !output_card(Theme.none(), text, "done", .None, width).contains("\x1b")
         let before = messy(mut t, pieces, 40)
         let change = Change { path: "/project/a.ts", before: .Some(before), after: text }
-        assert !change_card(Theme.none(), change, "/project", width).contains("\x1b")
+        assert !change_card(Theme.none(), change, "/project", width).shown.contains("\x1b")
     }
 }
 

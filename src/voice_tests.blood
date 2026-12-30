@@ -1,8 +1,9 @@
 namespace ichor
 
 test "waiting is told with its time, and how to stop it after a while" {
-    assert time_of(0, false) == "" && time_of(2, false) == "  2 s"
-    assert time_of(3, false) == "  3 s  Ctrl-C stops" && time_of(65, false) == "  1 min 5 s  Ctrl-C stops"
+    assert time_of(0, "") == "" && time_of(2, "") == "  2 s"
+    assert time_of(3, ", or write") == "  3 s  Ctrl-C stops, or write"
+    assert time_of(65, "") == "  1 min 5 s  Ctrl-C stops"
 }
 
 test "a gauge is never more than full" {

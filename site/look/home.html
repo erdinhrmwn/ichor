@@ -23,8 +23,7 @@
 <div class="session" id="session" role="region" aria-label="An example session">
 <div class="lines" aria-live="polite">
 <p class="task"><span class="sign">›</span> The discount is added to the price. Fix it.</p>
-<p class="quiet"><span class="verb">read</span> src/price.js</p>
-<p class="quiet"><span class="verb">read</span> test/price.test.js</p>
+<p class="quiet"><span class="verb">read</span> 2 files&nbsp; src/price.js, test/price.test.js</p>
 <p class="says">The total grows with the discount. Line 2 has the wrong sign.</p>
 <div class="card">
 <p class="card-top"><b>change</b> <strong>src/price.js</strong></p>
@@ -32,28 +31,22 @@
 <span class="removed">2 -   return price + discount</span>
 <span class="added">2 +</span>   <i>return</i> price - discount
 <span class="quiet">3  </span> }</code></pre>
-<p class="card-end">+1 -1</p>
+<p class="card-end" data-part="changed">+1 -1&nbsp; <span data-said>yes</span></p>
+<p class="card-end" data-part="change-refused" hidden>+1 -1&nbsp; no</p>
 </div>
-<p class="answer" data-part="changed"><span class="verb">allow?</span> <span data-said>yes</span></p>
-<div data-part="run">
-<div class="card">
+<div class="card" data-part="run">
 <p class="card-top"><b>run</b></p>
 <pre><code>bun test</code></pre>
-<p class="card-end"></p>
-</div>
-</div>
-<p class="answer" data-part="ran"><span class="verb">allow?</span> <span data-said>yes</span></p>
-<div data-part="passed">
-<div class="card">
-<pre class="quiet"><code>2 pass
+<p class="card-middle" data-part="ran"><span data-said>yes</span></p>
+<pre class="quiet" data-part="ran"><code>2 pass
 0 fail</code></pre>
-<p class="card-end">exit status 0</p>
+<p class="card-end" data-part="ran"><span class="added">✓</span> exit status 0</p>
+<p class="card-end" data-part="run-refused" hidden>no</p>
 </div>
+<div data-part="passed">
 <p class="says">Line 2 added the discount. It subtracts it now, and both tests pass.</p>
 </div>
-<p class="answer" data-part="change-refused" hidden><span class="verb">allow?</span> no</p>
 <p class="says" data-part="untouched" hidden>I left the file as it is. The mistake is in line 2 of src/price.js: it adds the discount, and should subtract it.</p>
-<p class="answer" data-part="run-refused" hidden><span class="verb">allow?</span> no</p>
 <p class="says" data-part="unchecked" hidden>Line 2 subtracts the discount now. I have not checked it, because the tests did not run.</p>
 </div>
 <div class="asks" data-asks hidden></div>
@@ -65,7 +58,7 @@
 <div>
 <h3><a href="use.html#checks">Checks its own work</a></h3>
 <p>Allow it once, and your own tests run after every change. When one fails, the model repairs what it broke.</p>
-<pre><code><span class="removed">✗</span> bun test  <span class="quiet">2.1 s</span>
+<pre><code><span class="failed">FAILED</span> bun test  <span class="quiet">2.1 s</span>
 <span class="quiet">  expected 90, received 110</span>
 <span class="added">✓</span> bun test  <span class="quiet">2.0 s</span></code></pre>
 </div>
@@ -79,9 +72,9 @@ rewind  to before: add a discount</span></code></pre>
 <div>
 <h3><a href="use.html#send-out-agents">Sends out agents</a></h3>
 <p>Up to four look things up at the same time. Only their reports come back, so your conversation stays short.</p>
-<pre><code><span class="quiet">agent   Where are discounts applied?
-agent   Which tests cover the checkout?
-agent   reported after 6 answers, 18.2k tokens</span></code></pre>
+<pre><code><span class="removed">⠹</span> <span class="quiet">agents look around  4 s</span>
+  <span class="added">✓</span> <span class="quiet">where discounts apply  18.2k tokens</span>
+  <span class="removed">⠼</span> <span class="quiet">tests of the checkout  9.6k tokens</span></code></pre>
 </div>
 <div>
 <h3><a href="use.html#modes">Goes at your pace</a></h3>

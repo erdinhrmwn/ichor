@@ -76,6 +76,7 @@ After a release, `release packages FILE` writes what Homebrew and Winget need, f
 | `update.blood` | new versions of Ichor |
 | `guard.blood` | which files are allowed |
 | `voice.blood`, `card.blood` | what goes on while it works, and cards for changes and commands |
+| `live.blood`, `total.blood`, `words.blood` | the rows that move below the text, what a task came to, and the words of a line that changed |
 | `markdown.blood` | answers in Markdown, as a terminal can show them |
 | `system.blood` | what differs between macOS, Linux and Windows |
 | `sandbox.blood` | what is around a command: nothing, or the sandbox of the system |

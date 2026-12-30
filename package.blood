@@ -19,6 +19,7 @@ Package {
                 "blood_differ_unified", "blood_edit_find", "blood_edit_replace",
             ]
         },
+        Dep { name: "ansi", source: .Blood },
         Dep { name: "fuzzy", source: .Blood },
         Dep { name: "git", source: .Blood, caps: [.Env, .Fs] },
         Dep { name: "html", source: .Blood },

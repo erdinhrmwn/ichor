@@ -1,0 +1,62 @@
+namespace ichor
+
+test "what is read one after the other takes one row for each kind" {
+    let l = Looked {}
+    l.add(.ReadFile, "a.ts")
+    l.add(.Search, "x in .")
+    l.add(.ReadFile, "b.ts")
+    l.add(.ReadFile, "a.ts")
+    assert l.rows(Theme.none(), 40) == ["read    2 files  a.ts, b.ts", "search  x in ."]
+    for i in 0..50 { l.add(.ReadFile, "file-$i.ts") }
+    for row in l.rows(Theme.none(), 40) { assert width_of(row) <= 40 }
+    assert Looked {}.rows(Theme.none(), 40).is_empty()
+}
+
+test "an output is shown as a terminal would show it in the end" {
+    assert seen_lines("\x1b[32mok\x1b[0m\n 10%\r 50%\r100%\r\nend\n") == ["ok", "100%", "end"]
+    assert seen_lines("") == []
+    assert tail_rows(Theme.none(), "1\n2\n\n3\n4\n", 40) == ["│ 2", "│ 3", "│ 4"]
+}
+
+test "each agent has a row, which says how far it is" {
+    let all: Vec<HelperRow> = [
+        HelperRow { title: "the core", looks_at: "read a.ts", tokens: 1_200 },
+        HelperRow { title: "tests", looks_at: "read b.ts", tokens: 900, state: .Reported },
+        HelperRow { title: "docs", state: .Failed },
+    ]
+    let rows = helper_rows(Theme.none(), all, .None, 60)
+    assert rows[0] == "  • the core  1.2k tokens  read a.ts"
+    assert rows[1] == "  ✓ tests     900 tokens" && rows[2].starts_with("  ✗ docs")
+    // Two signs that turn are never the same.
+    let turning = helper_rows(Theme.none(), [all[0].clone(), all[0].clone()], .Some(0), 60)
+    assert turning[0] != turning[1]
+    for width in [10u64, 20, 40] {
+        for row in helper_rows(Theme.none(), all, .Some(3), width) { assert width_of(row) <= width }
+    }
+}
+
+/// So many steps, of which the first ones are done.
+priv fn steps_until(count: u64, done: u64) -> Vec<Step> {
+    let out: Vec<Step> = []
+    for i in 0..count {
+        let state = if i < done { DONE } else if i == done { DOING } else { OPEN }
+        out.push(Step { step: "Step ${i + 1}", state })
+    }
+    out
+}
+
+test "of many steps those around the current one are shown" {
+    let rows = step_rows(Theme.none(), steps_until(9, 4), 40)
+    assert rows[0] == "steps   ████░░░░░░ 4/9" && rows.len() == SHOWN_STEPS + 1
+    assert rows[1] == "        ✓ Step 4"
+    assert rows[2] == "        ▸ Step 5" && rows[3] == "        · Step 6"
+    for done in 0..10 { assert step_rows(Theme.none(), steps_until(9, done), 40).len() == SHOWN_STEPS + 1 }
+    assert step_rows(Theme.none(), steps_until(2, 2), 40).len() == 3
+    assert step_rows(Theme.none(), [], 40).is_empty()
+}
+
+test "in the end only open steps are named" {
+    assert steps_in_the_end(Theme.none(), steps_until(3, 3), 40) == "steps   ✓ all 3 are done\n"
+    assert steps_in_the_end(Theme.none(), steps_until(2, 1), 40) == "steps   ✓ Step 1\n        ▸ Step 2\n"
+    assert steps_in_the_end(Theme.none(), [], 40) == ""
+}

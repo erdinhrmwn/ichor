@@ -1,0 +1,160 @@
+/// What stands below the text while something goes on, besides the moving line: what was read, the last words
+/// of a command, what each agent does, and how far the steps are.
+namespace ichor
+
+/// So many of the last lines of a running command are shown.
+priv const TAIL_LINES: u64 = 3
+/// So many steps are shown around the one that is being done.
+priv const SHOWN_STEPS: u64 = 5
+priv const GAUGE: u64 = 10
+
+/// What was read, listed or searched since something else happened. That can be a lot, and only matters to
+/// those who look for it, so there is one row for each kind.
+pub struct Looked { priv kinds: Vec<LookedAt> = [] }
+
+priv struct LookedAt { tool: Tool, names: Vec<str> }
+
+pub fn Looked.is_empty(l: Looked) -> bool { l.kinds.is_empty() }
+
+/// Whether a tool only looks, so that its rows can be put together.
+priv fn is_looking(tool: Tool) -> bool { tool == .ReadFile || tool == .ListFiles || tool == .Search }
+
+pub fn Looked.add(mut l: Looked, tool: Tool, name: str) {
+    for i in 0..l.kinds.len() {
+        if l.kinds[i].tool != tool { continue }
+        if !l.kinds[i].names.contains(name) { l.kinds[i].names.push(name.clone()) }
+        return
+    }
+    l.kinds.push(LookedAt { tool, names: [name.clone()] })
+}
+
+pub fn Looked.rows(l: Looked, theme: Theme, width: u64) -> Vec<str> {
+    let room = std.num.max(width, 2 * MARGIN) - MARGIN
+    let out: Vec<str> = []
+    for kind in l.kinds {
+        let what = match kind.tool {
+            .ListFiles => "folders"
+            .Search => "searches"
+            _ => "files"
+        }
+        let count = if kind.names.len() == 1 { "" } else { "${kind.names.len()} $what  " }
+        let words = fitting("$count${std.text.join(kind.names, ", ")}", room)
+        out.push("${theme.quiet}${in_margin(short_name(kind.tool))}$words${theme.plain}")
+    }
+    out
+}
+
+/// The lines of an output as a terminal would show them in the end: without what sets colours or moves the
+/// cursor, and of a line that was written over and over only the last state.
+priv fn seen_lines(output: str) -> Vec<str> {
+    let bare = std.bytes.Bytes.new()
+    let pending: ansi.Pending = .None
+    ansi.strip_into(std.bytes.of_str(output), mut pending, .All, mut bare)
+    let text = std.text.from_utf8_lossy(bare.view_of())
+    let out: Vec<str> = []
+    for line in text.trim().lines() {
+        let states = [ one.clone() for one in line.split("\r") if !one.trim().is_empty() ]
+        out.push(if states.is_empty() { "" } else { states[states.len() - 1].clone() })
+    }
+    out
+}
+
+/// The last lines of a running command, as they would stand in its card.
+priv fn tail_rows(theme: Theme, output: str, width: u64) -> Vec<str> {
+    let lines = [ line.clone() for line in seen_lines(output) if !line.trim().is_empty() ]
+    let first = lines.len() - std.num.min(lines.len(), TAIL_LINES)
+    let room = std.num.max(width, 12) - 2
+    [ "${theme.quiet}│ ${fitting(line, room)}${theme.plain}" for line in lines[first..] ]
+}
+
+/// How far an agent is.
+@derive(Copy, Eq, Show)
+pub enum HelperState { Working, Reported, Failed }
+
+/// What the person sees of one agent.
+priv struct HelperRow {
+    title: str
+    looks_at: str = ""
+    tokens: u64 = 0
+    state: HelperState = .Working
+}
+
+/// One row for each agent. Their signs do not turn together, as each works by itself.
+priv fn helper_rows(theme: Theme, all: Vec<HelperRow>, turn: Option<u64>, width: u64) -> Vec<str> {
+    let titles = [ one.title.clone() for one in all ]
+    let wide = std.num.min(widest_of(titles), std.num.max(width, 3 * MARGIN) / 2)
+    let out: Vec<str> = []
+    for i in 0..all.len() {
+        let sign = match all[i].state {
+            .Working => "${theme.accent}${sign_at(turn, 3 * i)}"
+            .Reported => "${theme.added}✓"
+            .Failed => "${theme.removed}✗"
+        }
+        let about = padded(fitting(all[i].title, wide), wide)
+        if all[i].tokens > 0 { about.push("  ${short_number(all[i].tokens)} tokens") }
+        if all[i].state == .Working && !all[i].looks_at.is_empty() { about.push("  ${all[i].looks_at}") }
+        let words = fitting(about, std.num.max(width, 8) - 4)
+        out.push("  $sign${theme.plain} ${theme.quiet}$words${theme.plain}")
+    }
+    out
+}
+
+/// A sign that turns, or one that stays when nothing should move.
+priv fn sign_at(turn: Option<u64>, ahead: u64) -> str {
+    if turn is .Some(number) { SIGNS[(number + ahead) % SIGNS.len()].clone() } else { "•" }
+}
+
+/// How far the steps are, with those around the one that is being done.
+priv fn step_rows(theme: Theme, steps: Vec<Step>, width: u64) -> Vec<str> {
+    if steps.is_empty() { return [] }
+    let done: u64 = 0
+    let now = steps.len()
+    for i in 0..steps.len() {
+        if steps[i].state == DONE { done += 1 } else if now == steps.len() { now = i }
+    }
+    let (quiet, plain) = (theme.quiet.clone(), theme.plain.clone())
+    let out: Vec<str> = ["$quiet${in_margin("steps")}${bar(done, steps.len())} $done/${steps.len()}$plain"]
+    let last_first = steps.len() - std.num.min(steps.len(), SHOWN_STEPS)
+    let first = std.num.min(now - std.num.min(now, 1), last_first)
+    let room = std.num.max(width, 3 * MARGIN) - MARGIN - 2
+    for step in steps[first..std.num.min(first + SHOWN_STEPS, steps.len())] {
+        let words = "${step_look(theme, step.state)}${fitting(step.step, room)}$plain"
+        out.push("${in_margin("")}${step_sign(theme, step.state)} $words")
+    }
+    out
+}
+
+priv fn step_sign(theme: Theme, state: str) -> str {
+    if state == DONE { return "${theme.added}✓${theme.plain}" }
+    if state == DOING { return "${theme.accent}▸${theme.plain}" }
+    "${theme.quiet}·${theme.plain}"
+}
+
+priv fn step_look(theme: Theme, state: str) -> str {
+    if state == DOING { theme.strong.clone() } else { theme.quiet.clone() }
+}
+
+/// What stays on the screen of the steps when the task is over.
+priv fn steps_in_the_end(theme: Theme, steps: Vec<Step>, width: u64) -> str {
+    if steps.is_empty() { return "" }
+    if steps.any({ one => one.state != DONE }) { return shown_steps(theme, [], steps, width) }
+    let words = if steps.len() == 1 { "the only one is done" } else { "all ${steps.len()} are done" }
+    "${theme.quiet}${in_margin("steps")}${outcome(theme, words, .Some(true))}${theme.plain}\n"
+}
+
+/// Such as `█████░░░░░`.
+priv fn bar(part: u64, whole: u64) -> str {
+    let full = std.num.min(part * GAUGE / std.num.max(whole, 1), GAUGE)
+    "${"█".repeat(full)}${"░".repeat(GAUGE - full)}"
+}
+
+/// How full something is, such as `█████░░░░░ 50%`.
+priv fn gauge(part: u64, whole: u64) -> str {
+    let share = std.num.min(part * 100 / std.num.max(whole, 1), 100)
+    "${bar(share, 100)} $share%"
+}
+
+/// A text with spaces behind it, up to this width.
+priv fn padded(text: str, width: u64) -> str {
+    "$text${" ".repeat(width - std.num.min(width_of(text), width))}"
+}

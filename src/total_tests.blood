@@ -1,0 +1,46 @@
+namespace ichor
+
+priv fn changed(path: str, before: Option<str>, after: str) -> Change {
+    Change { path: path.clone(), before: before.clone(), after: after.clone() }
+}
+
+test "a task ends with what it changed, each file once" {
+    let changes = [
+        changed("/p/src/a.ts", .Some("one\ntwo\n"), "one\n2\n"),
+        changed("/p/new.md", .None, "a\nb\n"),
+        changed("/p/src/a.ts", .Some("one\n2\nx\n"), "one\n2\nx\ny\n"),
+        // Changed, and changed back.
+        changed("/p/same", .Some("a\n"), "a\n"),
+    ]
+    let total = Total { changes: changes.to_vec(), folder: "/p", seconds: 63, tokens: 24_100 }
+    assert total_card(Theme.none(), total, 60) == """
+        ╭─ changed  2 files
+        │ src/a.ts  +2 -1
+        │ new.md    +2 -0  new
+        ╰─ 1 min 3 s, 24.1k tokens
+
+        """
+}
+
+test "a task that changed nothing is only told when it took long" {
+    let total = Total { changes: [], folder: "/p", seconds: 3, tokens: 900 }
+    assert total_card(Theme.none(), total, 60) == ""
+    total.seconds = 12
+    assert total_card(Theme.none(), total, 60) == "took    12 s, 900 tokens\n"
+}
+
+test "many files are counted, and long names fit" {
+    let changes = [ changed("/p/${"long/".repeat(20)}$i.ts", .None, "a\n") for i in 0..12 ]
+    let shown = total_card(Theme.none(), Total { changes, folder: "/p", seconds: 1, tokens: 1 }, 50)
+    assert shown.contains("12 files") && shown.contains("4 more")
+    for line in shown.lines() { assert width_of(line) <= 50 }
+}
+
+test "a file can be opened by a click, whatever its name is" {
+    assert linked(Theme.simple(), "/p/a b.ts", "a b.ts") == "a b.ts"
+    let link = linked(Theme.full(), "/p/a b\x1b.ts", "name")
+    assert link == "\x1b]8;;file:///p/a%20b%1B.ts\x1b\\name\x1b]8;;\x1b\\"
+    // A link takes no room in a card.
+    let rows = broken(linked(Theme.full(), "/p/${"x".repeat(80)}", "name"), 10)
+    assert rows.len() == 1 && rows[0].contains("name")
+}

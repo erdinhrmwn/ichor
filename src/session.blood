@@ -515,6 +515,11 @@ pub fn Session.note(mut s: Session, change: Change) {
     s.past[last].changes.push(change.clone())
 }
 
+/// What the last task has changed.
+pub fn Session.latest_changes(s: Session) -> Vec<Change> {
+    if s.past.is_empty() { [] } else { s.past[s.past.len() - 1].changes.clone() }
+}
+
 /// Goes on with another model. It gets to know all that was said.
 pub fn Session.use_model(mut s: Session, model: Offer) {
     s.is_blind = false
@@ -828,7 +833,8 @@ priv fn Session.reports_for(mut s: Session, calls: Vec<ToolCall>) -> Map<str, st
     for i in 0..reports.len() {
         s.used.add(reports[i].used)
         let (steps, tokens) = (reports[i].steps, reports[i].used.total())
-        Person.tell(.Reported { title: titles[i].clone(), steps, tokens })
+        let is_good = reports[i].is_good
+        Person.tell(.Reported { title: titles[i].clone(), steps, tokens, is_good })
         out.insert(ids[i].clone(), "$ABOUT_REPORT\n\n${start_of(reports[i].words, LONGEST_REPORT)}")
     }
     out
@@ -938,7 +944,7 @@ priv fn Session.use_outer(mut s: Session, tool: OuterTool, arguments: str) -> st
     let tenths = (std.sys.Clock.now() - start) / 100_000_000
     Person.tell(.Goes)
     let words = middle_out(answered?)
-    Person.tell(.Ran { output: words.clone(), end: "done", tenths })
+    Person.tell(.Ran { output: words.clone(), end: "done", tenths, is_good: .Some(true) })
     words
 }
 
@@ -1106,8 +1112,10 @@ priv fn Session.start_job(mut s: Session, line: str, fence: Fence) -> str
     let news = try follow(number, FIRST_LOOK)
     Person.tell(.Goes)
     let first = news?
-    let end = if first.end.is_empty() { "goes on as number $number" } else { first.end.clone() }
-    Person.tell(.Ran { output: first.output.clone(), end, tenths: 0 })
+    let is_over = !first.end.is_empty()
+    let end = if is_over { first.end.clone() } else { "goes on as number $number" }
+    let is_good: Option<bool> = if is_over { .Some(is_good_end(end)) } else { .None }
+    Person.tell(.Ran { output: first.output.clone(), end, tenths: 0, is_good })
     words_of_news(number, first)
 }
 
@@ -1147,6 +1155,7 @@ priv fn Session.check(mut s: Session, words: str) -> Option<Ending>
         let is_wanted = s.project.checks_in(fence).contains(command) || once.contains(command)
         if !is_wanted || s.passed.contains(command) { continue }
         has_run = true
+        Person.tell(.Looks(command.clone()))
         // Many programs that watch files or draw a lot do less of that when they see this.
         let done = run_timed(s.folder, with_variable("CI", "true", command), fence) catch {
             ToolError { why } => {

@@ -94,10 +94,16 @@ pub enum Event {
     /// From now on the person can write while the session works, until the task ends.
     TaskBegins
     TaskEnds { is_stopped: bool }
+    /// What the task came to, once it is over.
+    Did { total: Total, is_answered: bool }
     /// The steps of the task, all of them, whenever one changes.
     Steps(Vec<Step>)
     /// Something begins that can take minutes.
     Waits(Work)
+    /// What it is about: a command that nobody was asked about, for example.
+    Looks(str)
+    /// The end of what a running command has written so far.
+    Writes(str)
     /// A moment of that has passed.
     Passes
     /// It is over.
@@ -123,20 +129,20 @@ pub enum Event {
     Changed { change: Change, folder: str }
     /// It uses a tool.
     Uses { tool: Tool, about: str }
-    /// A command has ended, after so many tenths of a second.
-    Ran { output: str, end: str, tenths: u64 }
+    /// A command has ended, after so many tenths of a second. It went well, or did not, or goes on.
+    Ran { output: str, end: str, tenths: u64, is_good: Option<bool> }
     /// A check has ended that was run after a change.
     Checked { command: str, is_passed: bool, output: str, end: str, tenths: u64 }
     /// All checks have ended.
     AllChecked
     /// Agents begin to look something up, each with its title.
     HelpersBegin(Vec<str>)
-    /// What one of them looks at.
-    Looks(str)
-    /// What all of them have used so far.
+    /// What one of them does, by its place among the titles, and all that it has used so far.
+    Helps { number: u64, looks_at: str, tokens: u64, state: HelperState }
+    /// What the session itself has used so far.
     Spent { tokens: u64 }
-    /// One of them has reported.
-    Reported { title: str, steps: u64, tokens: u64 }
+    /// One of them has reported, or could not.
+    Reported { title: str, steps: u64, tokens: u64, is_good: bool }
     /// What became of a server for tools.
     Served { name: str, about: str }
     /// A tool could not do what it was asked.

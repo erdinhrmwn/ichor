@@ -104,9 +104,11 @@ priv fn talk(mut session: Session, task: str, mut desk: Desk) -> u8
         // An answer ends with an empty line of its own.
         if !is_answered { say("\n") }
         is_answered = false
-        let line_below = status_of(desk, session)
+        let line_below = status_of(session)
         let (folder, skills) = (desk.folder.clone(), session.skills.clone())
-        let around = Around { folder, skills, mode: session.mode, status: line_below }
+        let alarm = if is_nearly_full(session) { about_context(session) } else { "" }
+        let place = short_path(desk.folder)
+        let around = Around { folder, skills, mode: session.mode, alarm, status: line_below, place }
         let answer: Option<str> = .None
         if waiting.is_empty() {
             answer = read_answer(desk.theme, past, session.next(), draft, mut around)
@@ -179,6 +181,7 @@ priv fn run_task(mut session: Session, task: str, beside: str, mut desk: Desk)
     if !named.is_empty() { session.hear(named) }
     session.show_images()
     let ending: std.Result<Option<Ending>, ModelError> = .Ok(.None)
+    let (start, used_before) = (std.sys.Clock.now(), session.used.total())
     Person.tell(.TaskBegins)
     while ending is .Ok(.None) {
         for words in Person.written() { session.add(words) }
@@ -195,6 +198,13 @@ priv fn run_task(mut session: Session, task: str, beside: str, mut desk: Desk)
         let _ = run_hooks(desk.folder, session.hooks.after_task, "", "", session.fence(false))
     }
     Person.tell(.TaskEnds { is_stopped: ending is .Ok(.Some(.Stopped)) })
+    let total = Total {
+        changes: session.latest_changes()
+        folder: desk.folder.clone()
+        seconds: (std.sys.Clock.now() - start) / 1_000_000_000
+        tokens: session.used.total() - used_before
+    }
+    Person.tell(.Did { total, is_answered: ending is .Ok(.Some(.Answered(_))) })
     keep_at(mut desk, session.record()) catch {
         std.sys.IoError { kind, .. } => {
             let _ = complain("this conversation cannot be kept: $kind")
@@ -271,7 +281,7 @@ priv fn run_by_person(mut session: Session, line: str, mut desk: Desk)
             return
         }
     }
-    Person.tell(.Ran { output: done.output.clone(), end: done.end.clone(), tenths: done.tenths })
+    done.tell()
     session.hear("(I ran this command myself: $line)\n\n${done.output}\n(${done.end})")
     keep_at(mut desk, session.record()) ?? ()
 }
@@ -387,7 +397,9 @@ priv fn do_command(command: Command, mut session: Session, mut desk: Desk)
             say(noted(theme, "mode", session.mode.words()))
             say(noted(theme, "think", session.effort.words()))
             if session.spare is .Some(spare) { say(noted(theme, "spare", spare.name)) }
-            say(noted(theme, "context", fullness(session)))
+            let full = fullness(session)
+            let is_loud = is_nearly_full(session)
+            say(if is_loud { noted_loud(theme, "context", full) } else { noted(theme, "context", full) })
             say(noted(theme, "tokens", about_tokens(session.used)))
             let (counted, most) = (session.used.counted(), session.limits.tokens)
             let so_far = "now at ${short_number(counted)}"
@@ -421,15 +433,13 @@ priv fn do_command(command: Command, mut session: Session, mut desk: Desk)
 }
 
 /// The line below the frame where the person writes.
-priv fn status_of(desk: Desk, session: Session) -> str needs { Jobs, std.sys.Env } {
+priv fn status_of(session: Session) -> str needs { Jobs } {
     let parts: Vec<str> = [session.model_name()]
-    if session.room() > 0 { parts.push("context ${gauge(session.in_context(), session.room())}") }
+    let has_gauge = session.room() > 0 && !is_nearly_full(session)
+    if has_gauge { parts.push(about_context(session)) }
     let running = Jobs.running().len()
     if running > 0 { parts.push("$running running") }
     if session.used.total() > 0 { parts.push(about_tokens(session.used)) }
-    parts.push("/ commands  @ files")
-    // Last, as it can be long, and what does not fit is cut off.
-    parts.push(short_path(desk.folder))
     std.text.join(parts, "  ·  ")
 }
 
@@ -450,6 +460,17 @@ priv fn short_number(number: u64) -> str {
 priv fn about_tokens(used: Usage) -> str {
     let cached = if used.cached_tokens == 0 { "" } else { " (${short_number(used.cached_tokens)} cached)" }
     "${short_number(used.total())} tokens$cached"
+}
+
+/// From so many percent on, how full it is stands out. At 75 the conversation is summed up.
+priv const NEARLY_FULL: u64 = 60
+
+priv fn is_nearly_full(session: Session) -> bool {
+    session.room() > 0 && session.in_context() * 100 >= session.room() * NEARLY_FULL
+}
+
+priv fn about_context(session: Session) -> str {
+    "context ${gauge(session.in_context(), session.room())}"
 }
 
 /// How much of what the model can take is used.

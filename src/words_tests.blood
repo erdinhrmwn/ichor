@@ -1,0 +1,31 @@
+namespace ichor
+
+test "only the words that differ are found" {
+    let (gone, come) = different_words("let total = price * 2", "let total = cost * 3")
+    assert gone == [Part { start: 12, end: 17 }, Part { start: 20, end: 21 }]
+    assert come == [Part { start: 12, end: 16 }, Part { start: 19, end: 20 }]
+    // Two lines with little in common are not compared word by word.
+    assert different_words("return a", "for x in all {").0.is_empty()
+    let (nothing, added) = different_words("f(a)", "f(a, b)")
+    assert nothing.is_empty() && added == [Part { start: 3, end: 6 }]
+}
+
+test "words are underlined, also when they are in colours already" {
+    let look = Theme { underline: "<", no_underline: ">", ..Theme.none() }
+    assert underlined(look, "one two six", [Part { start: 4, end: 7 }]) == "one <two> six"
+    let row = "\x1b[35mone\x1b[0m two"
+    assert underlined(look, row, [Part { start: 0, end: 5 }]) == "\x1b[35m<one\x1b[0m< t>wo"
+    assert underlined(look, "日本", [Part { start: 3, end: 6 }]) == "日<本>"
+    assert underlined(Theme.none(), "one", [Part { start: 0, end: 3 }]) == "one"
+}
+
+test "whatever a line is, its words fit its letters" (seed: u64, mut t: std.Tape) {
+    let pieces = ["word", " ", "(", "日本", "é", "_x1", "👨‍👩‍👧", "\t"]
+    let look = Theme { underline: "\x1b[4m", no_underline: "\x1b[24m", ..Theme.none() }
+    for _ in 0..TRIES {
+        let (old, new) = (messy(mut t, pieces, 12), messy(mut t, pieces, 12))
+        let (gone, come) = different_words(old, new)
+        assert underlined(look, old, gone).replace("\x1b[4m", "").replace("\x1b[24m", "") == old
+        assert underlined(look, new, come).replace("\x1b[4m", "").replace("\x1b[24m", "") == new
+    }
+}

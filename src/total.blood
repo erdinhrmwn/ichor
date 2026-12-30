@@ -1,0 +1,86 @@
+/// What a task came to: the files that it changed, how long it took and what it used.
+namespace ichor
+
+/// So many files are named.
+priv const MOST_TOTALS: u64 = 8
+/// A task that changed nothing is only worth a line when it took so many seconds.
+priv const WORTH_TELLING: u64 = 10
+
+pub struct Total { pub changes: Vec<Change>, pub folder: str, pub seconds: u64, pub tokens: u64 }
+
+/// A changed file, with how many lines came and went.
+priv struct FileTotal { path: str, is_new: bool, added: u64, deleted: u64 }
+
+/// One for each file, however often it was changed. What was changed and changed back again is left out.
+priv fn totals_of(changes: Vec<Change>) -> Vec<FileTotal> {
+    let out: Vec<FileTotal> = []
+    for change in changes {
+        let before = change.before.clone() ?? ""
+        if change.before == .Some(change.after.clone()) { continue }
+        let edits = diff.diff_lines(std.bytes.of_str(before), std.bytes.of_str(change.after))
+        let count = diff.stats(edits)
+        let known = false
+        for i in 0..out.len() {
+            if out[i].path != change.path { continue }
+            known = true
+            out[i].added += count.added
+            out[i].deleted += count.deleted
+        }
+        if known { continue }
+        let (path, is_new) = (change.path.clone(), change.before.is_none())
+        out.push(FileTotal { path, is_new, added: count.added, deleted: count.deleted })
+    }
+    out
+}
+
+/// A card when files were changed, a line when it only took long, and else nothing.
+priv fn total_card(theme: Theme, total: Total, width: u64) -> str {
+    let took = "${time_in_words(total.seconds)}, ${short_number(total.tokens)} tokens"
+    let files = totals_of(total.changes)
+    if files.is_empty() {
+        return if total.seconds < WORTH_TELLING { "" } else { noted(theme, "took", took) }
+    }
+    let shown = files[0..std.num.min(files.len(), MOST_TOTALS)].to_vec()
+    let names = [ name_inside(total.folder, one.path) for one in shown ]
+    // Beside the name there has to be room for the numbers.
+    let wide = std.num.min(widest_of(names), std.num.max(width, 4 * MARGIN) - 3 * MARGIN)
+    let rows: Vec<str> = []
+    for i in 0..shown.len() {
+        let name = fitting(names[i], wide)
+        let link = linked(theme, shown[i].path, name)
+        let gap = " ".repeat(wide - std.num.min(width_of(name), wide))
+        let count = counted_lines(theme, shown[i].added, shown[i].deleted)
+        let new = if shown[i].is_new { "  ${theme.quiet}new" } else { "" }
+        rows.push("$link$gap  $count$new")
+    }
+    if files.len() > shown.len() { rows.push("${theme.quiet}${files.len() - shown.len()} more") }
+    let title = if files.len() == 1 { "1 file" } else { "${files.len()} files" }
+    "${card_top(theme, "changed", title)}${card_body(theme, rows, width)}${card_end(theme, took)}"
+}
+
+/// Such as `+12 -4`, in colours.
+priv fn counted_lines(theme: Theme, added: u64, deleted: u64) -> str {
+    "${theme.added}+$added${theme.plain} ${theme.removed}-$deleted${theme.plain}"
+}
+
+/// A path as it is called in the project.
+priv fn name_inside(folder: str, path: str) -> str {
+    if is_below(folder, path) { path[folder.len() + 1..].clone() } else { path.clone() }
+}
+
+priv fn time_in_words(seconds: u64) -> str {
+    if seconds < 60 { "$seconds s" } else { "${seconds / 60} min ${seconds % 60} s" }
+}
+
+/// Words that open a file when they are clicked, in terminals that can do that. Others show only the words.
+priv fn linked(theme: Theme, path: str, words: str) -> str {
+    if !theme.has_links { return words.clone() }
+    let parts: Vec<str> = []
+    for part in slashed(path).split("/") {
+        let safe = ""
+        std.url.encode_component(mut safe, part)
+        parts.push(safe)
+    }
+    let start = if path.starts_with("/") { "" } else { "/" }
+    "\x1b]8;;file://$start${std.text.join(parts, "/")}\x1b\\$words\x1b]8;;\x1b\\"
+}

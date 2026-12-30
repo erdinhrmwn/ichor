@@ -11,6 +11,8 @@ pub struct Settings {
     pub looks_for_updates: bool = true
     /// Whether the terminal calls the person when a longer task has ended, or there is a question.
     pub calls: bool = true
+    /// Whether signs turn and run while the person waits.
+    pub moves: bool = true
     /// How much the model is asked to think.
     pub effort: Effort = .Usual
 }
@@ -31,8 +33,9 @@ priv fn change_settings(theme: Theme) needs { Stop, std.sys.Fs, std.sys.Env, std
         let sandbox = about_fence(now.uses_sandbox)
         let updates = if now.looks_for_updates { "looks for new versions once a day" } else { "never looks" }
         let calls = if now.calls { "the terminal calls you after longer tasks" } else { "never" }
-        let names: Vec<str> = ["thinking", "updates", "calls"]
-        let abouts: Vec<str> = [thinking.clone(), updates.clone(), calls.clone()]
+        let motion = if now.moves { "signs turn while you wait" } else { "nothing moves" }
+        let names: Vec<str> = ["thinking", "updates", "calls", "motion"]
+        let abouts: Vec<str> = [thinking.clone(), updates.clone(), calls.clone(), motion.clone()]
         if has_sandbox() {
             names.push("sandbox")
             abouts.push(sandbox.clone())
@@ -40,7 +43,7 @@ priv fn change_settings(theme: Theme) needs { Stop, std.sys.Fs, std.sys.Env, std
         let menu = Menu.with_abouts(names, abouts)
         let .Some(number) = choose(theme, "set", "Enter switches, Ctrl-C leaves", move menu) else {
             say("\n${noted(theme, "thinking", thinking)}${noted(theme, "updates", updates)}")
-            say(noted(theme, "calls", calls))
+            say("${noted(theme, "calls", calls)}${noted(theme, "motion", motion)}")
             if has_sandbox() { say(noted(theme, "sandbox", sandbox)) }
             return
         }
@@ -53,6 +56,7 @@ priv fn change_settings(theme: Theme) needs { Stop, std.sys.Fs, std.sys.Env, std
                     0 => latest.shows_thoughts = !now.shows_thoughts
                     1 => latest.looks_for_updates = !now.looks_for_updates
                     2 => latest.calls = !now.calls
+                    3 => latest.moves = !now.moves
                     _ => latest.uses_sandbox = !now.uses_sandbox
                 }
                 std.sys.write_text(file, std.json.encode_pretty(latest))?

@@ -54,7 +54,16 @@ priv fn is_somebody_there() -> bool needs { std.sys.Stdio } {
 }
 
 /// What a person can name while they write, and what stands below that.
-pub struct Around { pub folder: str, pub skills: Vec<Skill>, pub mode: Mode, pub status: str }
+pub struct Around {
+    pub folder: str
+    pub skills: Vec<Skill>
+    pub mode: Mode
+    /// What has to be seen, or nothing.
+    pub alarm: str
+    pub status: str
+    /// The folder as it is shown. It stands last, as it can be long.
+    pub place: str
+}
 
 /// Lets the person write, with all keys that a terminal has for that. The hint is what they may want to say,
 /// and the draft what they have begun already. Nothing when they want to leave.
@@ -159,15 +168,33 @@ priv fn draw(theme: Theme, editor: Editor, keyboard: Keyboard, around: Around, a
         out.push("$quiet│$plain $sign$look$words$plain$space $quiet│$plain\r\n")
     }
     let mode = around.mode.words()
-    let room = width + SIGN_WIDTH - std.num.min(width_of(mode), width)
+    let alarm = if around.alarm.is_empty() { "" } else { "  ·  ${around.alarm}" }
+    let room = width + SIGN_WIDTH - std.num.min(width_of(mode) + width_of(alarm), width)
+    let status = status_row(around.status, around.place, room)
     // What it does without asking has to be seen.
     let loud = if around.mode == .Ask { quiet.clone() } else { theme.accent.clone() }
-    let below = "$loud${fitting(mode, width)}$plain$quiet${fitting("  ·  ${around.status}", room)}$plain"
+    let red = theme.accent.clone()
+    let rest = "$quiet$status$plain"
+    let below = "$loud${fitting(mode, width)}$plain$red$alarm$plain$rest"
     out.push("$quiet╰$line╯$plain\r\n  $below")
     let spot = Spot { above: d.row - first + 1, below: end - d.row + 1 }
     out.push("${up(spot.below)}\r\x1b[${2 + SIGN_WIDTH + d.column}C")
     say(out)
     spot
+}
+
+priv const WAYS: str = "/ commands  @ files"
+
+/// The status with as much of the rest as there is room for. The name of the folder matters more than how to
+/// find the commands.
+priv fn status_row(status: str, place: str, room: u64) -> str {
+    let name = "…/${std.path.file_name_in(.Posix, place) ?? place}"
+    let all: [Vec<str>; 3] = [[WAYS, place.clone()], [WAYS, name.clone()], [name.clone()]]
+    for more in all {
+        let row = "  ·  $status  ·  ${std.text.join(more, "  ·  ")}"
+        if width_of(row) <= room { return row }
+    }
+    fitting("  ·  $status", room)
 }
 
 /// Columns that the frame and the sign take, with one that stays free at the end. And its rows, with the

@@ -10,7 +10,9 @@ priv const TURN: u64 = 100_000_000
 priv const PATIENT: u64 = 3
 /// After so long without a word, the silence is explained.
 priv const SILENCE: u64 = 500_000_000
-priv const GAUGE: u64 = 10
+
+/// When nothing should move, only the time goes on.
+priv const SECOND: u64 = 1_000_000_000
 
 /// What is being said, thought or waited for right now.
 pub struct Voice {
@@ -21,10 +23,18 @@ pub struct Voice {
     /// What is said while no terminal is there to show it word by word.
     priv kept: str = ""
     priv work: Option<Work> = .None
-    /// What an agent that helps looks at.
+    /// What is run or looked at.
     priv looks_at: str = ""
-    /// What agents have used until now.
-    priv spent: u64 = 0
+    /// The end of what a running command has written.
+    priv latest: str = ""
+    priv helpers: Vec<HelperRow> = []
+    /// What was read and is not on the screen for good yet.
+    priv looked: Looked = Looked {}
+    /// Whether the last card waits for its output and its last line.
+    priv has_open_card: bool = false
+    /// Whether the last card says already that something is not done.
+    priv was_refused: bool = false
+    priv moves: bool = true
     /// When that began, or when the last word was said.
     priv since: u64 = 0
     priv typing: Typing
@@ -47,42 +57,71 @@ pub fn Voice.tell(mut v: Voice, theme: Theme, event: Event)
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Env, std.sys.Clock, Keys }
 {
     if event is .Passes { return v.tick(theme) }
+    if event is .Spent { .. } { return }
     if event is .Looks(about) {
         v.looks_at = about.clone()
         return
     }
-    if event is .Spent { tokens } {
-        v.spent = tokens
+    let is_screen = std.sys.Stdio.is_tty(1)
+    // Without colours nothing is taken back again, but for what the person writes.
+    let is_live = is_screen && !theme.plain.is_empty()
+    if event is .Writes(output) {
+        v.latest = output.clone()
+        if is_live { v.draw(theme) }
         return
     }
-    let is_screen = std.sys.Stdio.is_tty(1)
+    if event is .Helps { number, looks_at, tokens, state } {
+        if number >= v.helpers.len() { return }
+        v.helpers[number].looks_at = looks_at.clone()
+        v.helpers[number].tokens = tokens
+        v.helpers[number].state = state
+        if is_live { v.draw(theme) }
+        return
+    }
     v.clear()
+    if is_live && event is .Uses { tool, about } {
+        if is_looking(tool) {
+            v.end_card(theme)
+            v.looked.add(tool, about)
+            v.draw(theme)
+            return
+        }
+    }
+    v.make_way(theme, event)
     match event {
         .TaskBegins => {
             v.steps = []
             v.seen = std.sys.Clock.now()
+            v.moves = settings().moves
+            v.typing.is_still = !v.moves
             v.typing.begin()
         }
         .TaskEnds { is_stopped } => {
             v.typing.end()
+            if is_live { say(steps_in_the_end(theme, v.steps, screen_width())) }
+            v.steps = []
             if !is_stopped { v.call_person("Ichor has finished") }
         }
         .Steps(steps) => {
-            say(shown_steps(theme, v.steps, steps, screen_width()))
+            if !is_live { say(shown_steps(theme, v.steps, steps, screen_width())) }
             v.steps = steps.clone()
         }
         .Waits(work) => {
-            v.shows_thoughts = is_screen && settings().shows_thoughts
+            let wanted = settings()
+            v.shows_thoughts = is_screen && wanted.shows_thoughts
+            v.moves = wanted.moves
+            v.latest = ""
             v.end_thoughts(theme)
             v.work = .Some(work)
             v.since = std.sys.Clock.now()
         }
         .Goes => {
             v.looks_at = ""
+            v.helpers = []
             v.end_thoughts(theme)
             v.work = .None
         }
-        .Passes | .Looks(_) | .Spent { .. } => {}
+        .Passes | .Looks(_) | .Writes(_) | .Helps { .. } | .Spent { .. } => {}
         .Thinks(words) => if v.shows_thoughts {
             if !v.is_thinking {
                 say("\n")
@@ -131,33 +170,88 @@ pub fn Voice.tell(mut v: Voice, theme: Theme, event: Event)
             say(noted(theme, "", "$model goes on until the end of this task"))
         }
         .TakesNoEffort => say(noted(theme, "think", "the server does not take a wish for that"))
-        .Uses { tool, about } => say(noted(theme, short_name(tool), about))
-        .Changed { change, folder } => say(change_card(theme, change, folder, screen_width()))
-        .Ran { output, end, tenths } => {
-            say(output_card(theme, output, "$end${short_time(tenths)}", screen_width()))
+        .Uses { tool, about } => if tool == .Run {
+            let lines = [ "${theme.quiet}${visible(line)}" for line in about.lines() ]
+            say("\n${card_top(theme, "run", "")}${card_body(theme, lines, screen_width())}")
+            v.has_open_card = true
+        } else {
+            say(noted(theme, short_name(tool), about))
+        }
+        .Changed { change, folder } => {
+            say(change_card(theme, change, folder, screen_width()).whole(theme))
+        }
+        .Ran { output, end, tenths, is_good } => {
+            v.has_open_card = false
+            say(output_card(theme, output, "$end${short_time(tenths)}", is_good, screen_width()))
         }
         .Checked { command, is_passed, output, end, tenths } => {
             say(checked_line(theme, command, is_passed, short_time(tenths)))
-            if !is_passed { say(output_card(theme, output, end, screen_width())) }
+            if !is_passed { say(output_card(theme, output, end, .Some(false), screen_width())) }
         }
         .HelpersBegin(titles) => {
             let room = std.num.max(screen_width(), 2 * MARGIN) - MARGIN
-            for title in titles { say(noted(theme, "agent", fitting(title, room))) }
+            if !is_live {
+                for title in titles { say(noted(theme, "agent", fitting(title, room))) }
+            }
+            v.helpers = [ HelperRow { title: visible(title) } for title in titles ]
             v.work = .Some(.Helping)
-            v.spent = 0
             v.since = std.sys.Clock.now()
         }
-        .Reported { title, steps, tokens } => {
-            let cost = "  $steps answers, ${short_number(tokens)} tokens"
-            let room = screen_width() - std.num.min(MARGIN + cost.len(), screen_width())
-            say(noted(theme, "report", "${fitting(title, std.num.max(room, MARGIN))}$cost"))
+        .Reported { title, steps, tokens, is_good } => {
+            say(reported_line(theme, title, steps, tokens, is_good, screen_width()))
         }
-        .Served { name, about } => say(noted(theme, "server", "$name: $about"))
+        .Did { total, is_answered } => if is_screen {
+            let card = total_card(theme, total, screen_width())
+            // An answer ends with an empty line of its own, and so does what stands below it.
+            say(if is_answered && !card.is_empty() { "$card\n" } else { card })
+        }
+        .Served { name, about } => if !v.was_refused { say(noted(theme, "server", "$name: $about")) }
         .AllChecked => say("\n")
-        .Failed { tool, why } => say(noted(theme, short_name(tool), "no: $why"))
+        .Failed { tool, why } => if v.has_open_card && tool == .Run {
+            v.has_open_card = false
+            say(output_card(theme, v.latest, why, .Some(false), screen_width()))
+        } else if !v.was_refused {
+            say(noted(theme, short_name(tool), "no: $why"))
+        }
     }
+    v.was_refused = false
     let is_new = event is .Waits(_) || event is .HelpersBegin(_)
-    if is_new || v.typing.is_on() && !v.typing.is_empty() { v.draw(theme) }
+    let has_rows = v.typing.is_on() && !v.typing.is_empty() || !v.looked.is_empty()
+    if is_new || has_rows { v.draw(theme) }
+}
+
+/// Puts on the screen for good what stands in the way of what this event is going to say.
+priv fn Voice.make_way(mut v: Voice, theme: Theme, event: Event)
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty }
+{
+    match event {
+        .Waits(_) | .Goes | .Steps(_) => {}
+        .Thinks(_) if !v.shows_thoughts => {}
+        .Ran { .. } | .Failed { .. } => v.end_looks(theme)
+        _ => {
+            v.end_looks(theme)
+            v.end_card(theme)
+        }
+    }
+}
+
+priv fn Voice.end_looks(mut v: Voice, theme: Theme) needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty } {
+    if v.looked.is_empty() { return }
+    for row in v.looked.rows(theme, screen_width()) { say("$row\n") }
+    v.looked = Looked {}
+}
+
+priv fn Voice.end_card(mut v: Voice, theme: Theme) needs { std.sys.Stdio } {
+    if !v.has_open_card { return }
+    v.has_open_card = false
+    say(card_end(theme, ""))
+}
+
+/// Makes room for a question: nothing stands below the text any more.
+pub fn Voice.settle(mut v: Voice, theme: Theme) needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty } {
+    v.clear()
+    v.end_looks(theme)
+    v.end_card(theme)
 }
 
 priv fn Voice.end_thoughts(mut v: Voice, theme: Theme) needs { std.sys.Stdio } {
@@ -173,11 +267,14 @@ priv fn Voice.tick(mut v: Voice, theme: Theme)
     let has_keys = v.typing.read()
     let now = std.sys.Clock.now()
     if has_keys { v.seen = now }
-    let is_turning = v.work_now().is_some() && (now - v.since) / TURN != v.sign
+    let is_turning = v.work_now().is_some() && (now - v.since) / v.beat() != v.sign
     let has_colours = !theme.plain.is_empty()
     let is_running = has_colours && v.typing.is_moving() && now >= v.drawn_at + TURN
     if has_keys || is_turning || is_running { v.draw(theme) }
 }
+
+/// How long a sign stays the same.
+priv fn Voice.beat(v: Voice) -> u64 { if v.moves { TURN } else { SECOND } }
 
 /// What is waited for, as far as that has to be said.
 priv fn Voice.work_now(v: Voice) -> Option<Work> needs { std.sys.Clock } {
@@ -192,12 +289,21 @@ priv fn Voice.work_now(v: Voice) -> Option<Work> needs { std.sys.Clock } {
 priv fn Voice.draw(mut v: Voice, theme: Theme)
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Clock }
 {
-    let width = screen_width()
-    let rows: Vec<str> = []
-    if v.work_now() is .Some(work) && !theme.plain.is_empty() { rows.push(v.moving_line(theme, work, width)) }
-    let first = rows.len()
+    let (width, height) = screen_size()
     v.drawn_at = std.sys.Clock.now()
     let (written, cursor) = v.typing.rows(theme, width, v.drawn_at)
+    let rows = v.looked.rows(theme, width)
+    if v.work_now() is .Some(work) && !theme.plain.is_empty() {
+        for row in tail_rows(theme, v.latest, width) { rows.push(row.clone()) }
+        rows.push(v.moving_line(theme, work, width))
+        let turn: Option<u64> = if v.moves { .Some(v.sign) } else { .None }
+        for row in helper_rows(theme, v.helpers, turn, width) { rows.push(row.clone()) }
+        for row in step_rows(theme, v.steps, width) { rows.push(row.clone()) }
+    }
+    // What is above the screen cannot be taken back.
+    let room = height - std.num.min(height, written.len() + 2)
+    if rows.len() > room { rows = rows.slice(0, room) }
+    let first = rows.len()
     for row in written { rows.push(row.clone()) }
     let out = v.taken_back()
     if rows.is_empty() {
@@ -226,16 +332,21 @@ priv fn below(rows: Vec<str>, cursor: Option<TypingSpot>, column: u64) -> (str, 
 /// The line with the sign that turns.
 priv fn Voice.moving_line(mut v: Voice, theme: Theme, work: Work, width: u64) -> str needs { std.sys.Clock } {
     let lasted = std.sys.Clock.now() - v.since
-    v.sign = lasted / TURN
-    let can_write = v.typing.is_on() && v.typing.is_empty()
-    let time = time_of(lasted / 1_000_000_000, can_write)
-    let looks_at = if v.looks_at.is_empty() { "" } else { "  ${fitting(v.looks_at, WIDEST / 3)}" }
-    let is_counting = work == .Helping && v.spent > 0
-    let spent = if is_counting { "  ${short_number(v.spent)} tokens" } else { "" }
-    let step = step_now(v.steps)
-    let place = if step.is_empty() { "" } else { "  ${fitting(step, WIDEST / 2)}" }
-    let line = fitting("${work.words()}$spent$looks_at$place$time", std.num.max(width, 4) - 2)
-    "${theme.accent}${SIGNS[v.sign % SIGNS.len()]}${theme.plain} ${theme.quiet}$line${theme.plain}"
+    v.sign = lasted / v.beat()
+    let hint = if !v.typing.is_on() {
+        ""
+    } else if v.typing.is_empty() {
+        ", or write to add something"
+    } else if v.typing.can_take_back() {
+        ", Up takes your line back"
+    } else {
+        ""
+    }
+    let time = time_of(lasted / SECOND, hint)
+    let looks_at = if v.looks_at.is_empty() { "" } else { "  ${fitting(v.looks_at, WIDEST / 2)}" }
+    let line = fitting("${work.words()}$looks_at$time", std.num.max(width, 4) - 2)
+    let turn: Option<u64> = if v.moves { .Some(v.sign) } else { .None }
+    "${theme.accent}${sign_at(turn, 0)}${theme.plain} ${theme.quiet}$line${theme.plain}"
 }
 
 /// What takes away all that stands below the text, and brings the cursor back to its end.
@@ -248,10 +359,12 @@ priv fn Voice.taken_back(mut v: Voice) -> str {
 pub fn Voice.clear(mut v: Voice) needs { std.sys.Stdio } { say(v.taken_back()) }
 
 /// Lines for the model, which stay on the screen from now on.
-pub fn Voice.written(mut v: Voice, theme: Theme) -> Vec<str> needs { std.sys.Stdio } {
+pub fn Voice.written(mut v: Voice, theme: Theme) -> Vec<str>
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty }
+{
     let lines = v.typing.take()
     if lines.is_empty() { return lines }
-    v.clear()
+    v.settle(theme)
     for line in lines { say("${sent_line(theme, line)}${noted(theme, "", "added to this task")}") }
     lines
 }
@@ -314,31 +427,36 @@ priv fn sent_line(theme: Theme, line: str) -> str {
 }
 
 /// How long it takes so far, and after a while how to stop it.
-priv fn time_of(seconds: u64, can_write: bool) -> str {
+priv fn time_of(seconds: u64, hint: str) -> str {
     if seconds == 0 { return "" }
-    let time = if seconds < 60 { "$seconds s" } else { "${seconds / 60} min ${seconds % 60} s" }
-    if seconds < PATIENT { return "  $time" }
-    if can_write { "  $time  Ctrl-C stops, or write to add something" } else { "  $time  Ctrl-C stops" }
+    let time = time_in_words(seconds)
+    if seconds < PATIENT { "  $time" } else { "  $time  Ctrl-C stops$hint" }
+}
+
+/// What came of an agent.
+priv fn reported_line(theme: Theme, title: str, steps: u64, tokens: u64, is_good: bool, width: u64) -> str {
+    let answers = if steps == 1 { "1 answer" } else { "$steps answers" }
+    let cost = "  $answers, ${short_number(tokens)} tokens"
+    let room = width - std.num.min(MARGIN + 2 + cost.len(), width)
+    let name = fitting(title, std.num.max(room, MARGIN))
+    let quiet = theme.quiet.clone()
+    "$quiet${in_margin("report")}${outcome(theme, "$name$cost", .Some(is_good))}${theme.plain}\n"
 }
 
 /// Tenths of a second, when there were enough of them.
 priv fn short_time(tenths: u64) -> str { if tenths < 10 { "" } else { "  ${tenths / 10}.${tenths % 10} s" } }
 
-/// How full something is, such as `█████░░░░░ 50%`.
-priv fn gauge(part: u64, whole: u64) -> str {
-    let share = std.num.min(part * 100 / std.num.max(whole, 1), 100)
-    let full = share * GAUGE / 100
-    "${"█".repeat(full)}${"░".repeat(GAUGE - full)} $share%"
-}
-
 /// How wide text is written on this screen.
-priv fn screen_width() -> u64 needs { std.sys.Fs, std.sys.Tty } {
-    let screen = std.sys.Fs.open(screen_file(), .Read) catch {
-        std.sys.IoError { .. } => return USUAL_COLUMNS
-    }
-    let columns = (try std.sys.Tty.winsize(screen)).ok()
+priv fn screen_width() -> u64 needs { std.sys.Fs, std.sys.Tty } { screen_size().0 }
+
+/// The same, and how many rows there are.
+priv fn screen_size() -> (u64, u64) needs { std.sys.Fs, std.sys.Tty } {
+    let usual = (USUAL_COLUMNS, USUAL_ROWS)
+    let screen = std.sys.Fs.open(screen_file(), .Read) catch { std.sys.IoError { .. } => return usual }
+    let found = (try std.sys.Tty.winsize(screen)).ok()
     std.sys.Fs.close(move screen) ?? ()
-    let .Some(size) = columns else { return USUAL_COLUMNS }
-    let width = size.cols.to_u64()
-    if width == 0 { USUAL_COLUMNS } else { std.num.min(width - 1, WIDEST) }
+    let .Some(size) = found else { return usual }
+    let (width, height) = (size.cols.to_u64(), size.rows.to_u64())
+    let wide = if width == 0 { USUAL_COLUMNS } else { std.num.min(width - 1, WIDEST) }
+    (wide, if height == 0 { USUAL_ROWS } else { height })
 }

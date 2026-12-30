@@ -13,6 +13,8 @@ pub struct Menu {
     pub is_only_help: bool = false
     /// Which of the names that are left is marked.
     priv at: u64 = 0
+    /// Whether it asks for a decision, which has to be seen.
+    priv is_stamped: bool = false
 }
 
 /// What a key did to a menu.
@@ -47,6 +49,9 @@ pub fn Menu.with_search(names: [str], marked: str) -> Menu {
 
 /// Marks the last name, for a question where Enter should be no yes.
 pub fn Menu.mark_last(mut m: Menu) { m.at = std.num.max(m.names.len(), 1) - 1 }
+
+/// Shows the title on a red ground.
+pub fn Menu.stamp(mut m: Menu) { m.is_stamped = true }
 
 /// The numbers of the names that are left, the best ones first.
 priv fn Menu.found(m: Menu) -> Vec<u64> {
@@ -101,6 +106,7 @@ pub fn Menu.rows(m: Menu, theme: Theme, title: str, hint: str, width: u64, heigh
     let look = if m.part.is_empty() { theme.quiet.clone() } else { theme.strong.clone() }
     let room = std.num.max(width, MARGIN + 2) - MARGIN
     let heading = "${theme.accent}${in_margin(title)}${theme.plain}"
+    if m.is_stamped { heading = stamped(theme, title) }
     let rows: Vec<str> = ["$heading$look${fitting(about, room)}${theme.plain}"]
 
     let found = m.found()

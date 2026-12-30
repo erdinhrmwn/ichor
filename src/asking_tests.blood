@@ -47,10 +47,9 @@ test "questions and steps that make no sense are refused" {
 test "steps are shown once, and then only what is done" {
     let steps: Vec<Step> = [Step { step: "Read", state: DOING }, Step { step: "Write" }]
     assert shown_steps(Theme.none(), [], steps, 80) == "steps   ▸ Read\n        · Write\n"
-    assert step_now(steps) == "1/2 Read"
     let later: Vec<Step> = [Step { step: "Read", state: DONE }, Step { step: "Write", state: DOING }]
     assert shown_steps(Theme.none(), steps, later, 80) == "done    Read\n"
-    assert steps_again(later).ends_with("- done: Read\n- doing: Write") && step_now([]) == ""
+    assert steps_again(later).ends_with("- done: Read\n- doing: Write")
 }
 
 test "the schema of every tool is JSON" {

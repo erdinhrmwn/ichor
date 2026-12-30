@@ -30,13 +30,16 @@ pub layer Person.AtTerminal(move theme: Theme, move folder: str): Person
     let voice: std.sync.Mutex<Voice> = new_voice(theme)
 
     fn allow(question: Question) -> Verdict {
-        std.sync.Mutex.with(voice) { mut v => v.clear() }
+        std.sync.Mutex.with(voice) { mut v => v.settle(theme) }
         let verdict = ask_person(theme, folder, question, voice)
-        std.sync.Mutex.with(voice) { mut v => v.typing.go_on() }
+        std.sync.Mutex.with(voice) { mut v =>
+            v.typing.go_on()
+            v.was_refused = verdict == .No || verdict == .NoInProject || verdict == .Stop
+        }
         verdict
     }
     fn choose(asked: AskArguments) -> Answer {
-        std.sync.Mutex.with(voice) { mut v => v.clear() }
+        std.sync.Mutex.with(voice) { mut v => v.settle(theme) }
         let answer = ask_choice(theme, asked, voice)
         std.sync.Mutex.with(voice) { mut v => v.typing.go_on() }
         answer
@@ -95,33 +98,44 @@ priv fn ask_person(theme: Theme, folder: str, question: Question, voice: std.syn
     needs { Stop, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Env, std.sys.Clock, Keys }
 {
     let width = screen_width()
-    let shown = match question {
+    let card = match question {
         .Change(change) => change_card(theme, change, folder, width)
         .Start { command, fence, stays } => command_card(theme, command, fence, stays, width)
         .StartServer { name, line } => server_card(theme, name, line, width)
         .UseServer { server, tool, arguments } => outer_card(theme, server, tool, arguments, width)
         .Visit { url, host } => page_card(theme, url, host, width)
-        .GoOn { used, more } => {
-            let (so_far, further) = (short_number(used), short_number(more))
-            let words = "This session has used $so_far tokens. Going on allows $further more."
-            noted_loud(theme, "limit", words)
-        }
+        .GoOn { used, more } => limit_card(theme, used, more, width)
         .Checks { commands, fence } => checks_card(theme, commands, fence, width)
     }
-    say(shown)
+    say(card.shown)
     if !is_somebody_there() {
-        say("Nobody is here to ask, so the answer is no.\n")
+        say("${card.closed(theme, "")}Nobody is here to ask, so the answer is no.\n")
         return .No
     }
     std.sync.Mutex.with(voice) { mut v => v.call_person("Ichor asks whether it may do something") }
-    if let_finish(theme, voice) { return .Stop }
+    if let_finish(theme, voice) {
+        say(card.closed(theme, "stopped"))
+        return .Stop
+    }
     let all = answers_to(question)
     let menu = Menu.with_letters(all.names, all.letters)
+    menu.stamp()
     // This one runs outside of the sandbox, and may come from a project of somebody else.
     if question is .StartServer { .. } { menu.mark_last() }
     let hint = "arrows and Enter, or ${std.text.join(all.letters, ", ")}"
-    let .Some(number) = choose(theme, "allow?", hint, move menu) else { return .Stop }
-    say(noted(theme, "allow?", all.names[number]))
+    let .Some(number) = choose(theme, "allow?", hint, move menu) else {
+        say(card.closed(theme, "stopped"))
+        return .Stop
+    }
+    let is_no = all.verdicts[number] == .No || all.verdicts[number] == .NoInProject
+    // What a command writes goes into the same card.
+    let has_output = (question is .Start { .. } || question is .UseServer { .. }) && !is_no
+    if has_output {
+        say(card_middle(theme, all.names[number]))
+        std.sync.Mutex.with(voice) { mut v => v.has_open_card = true }
+    } else {
+        say(card.closed(theme, all.names[number]))
+    }
     // Some write the whole word, and its other letters are no message for the model.
     let rest = all.names[number].split(",")[0][1..].clone()
     std.sync.Mutex.with(voice) { mut v => v.typing.pass_over(rest) }

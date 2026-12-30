@@ -9,10 +9,36 @@ priv const AROUND: u64 = 3
 /// Of the output of a command so many lines are shown, the last ones.
 priv const LAST_LINES: u64 = 6
 
+/// A card without its last line, so that the answer to it can stand there.
+pub struct Card {
+    shown: str
+    /// What stands in the last line in any case.
+    sum: str = ""
+}
+
+pub fn Card.whole(c: Card, theme: Theme) -> str { "${c.shown}${card_end(theme, c.sum)}" }
+
+/// The last line, with what the person has said.
+pub fn Card.closed(c: Card, theme: Theme, answer: str) -> str {
+    card_end(theme, if c.sum.is_empty() { answer.clone() } else { "${c.sum}  $answer" })
+}
+
+/// The line between a command and its output, with what the person has said.
+priv fn card_middle(theme: Theme, about: str) -> str {
+    "${theme.quiet}├─ ${visible(about)}${theme.plain}\n"
+}
+
 /// The line above a card.
 priv fn card_top(theme: Theme, title: str, about: str) -> str {
     let (quiet, plain) = (theme.quiet.clone(), theme.plain.clone())
     "$quiet╭─$plain ${theme.accent}$title$plain  ${theme.strong}${visible(about)}$plain\n"
+}
+
+/// The same with a file that can be opened by a click.
+priv fn card_top_of_file(theme: Theme, title: str, path: str, name: str) -> str {
+    let link = linked(theme, path, visible(name))
+    let (quiet, plain) = (theme.quiet.clone(), theme.plain.clone())
+    "$quiet╭─$plain ${theme.accent}$title$plain  ${theme.strong}$link$plain\n"
 }
 
 /// What is in a card, in rows of this width. The rows may have looks in them.
@@ -26,9 +52,24 @@ priv fn card_body(theme: Theme, rows: Vec<str>, width: u64) -> str {
 }
 
 /// The line below a card, with how it ended.
-priv fn card_end(theme: Theme, about: str) -> str {
-    "${theme.quiet}╰─${if about.is_empty() { "" } else { " ${visible(about)}" }}${theme.plain}\n"
+priv fn card_end(theme: Theme, about: str) -> str { ended_card(theme, visible(about)) }
+
+/// The same for words that have their looks already.
+priv fn ended_card(theme: Theme, shown: str) -> str {
+    "${theme.quiet}╰─${if shown.is_empty() { "" } else { " $shown" }}${theme.plain}\n"
 }
+
+/// How something ended, with a sign that is seen before the words are read.
+priv fn outcome(theme: Theme, end: str, is_good: Option<bool>) -> str {
+    let words = "${theme.plain}${theme.quiet} ${visible(end)}"
+    match is_good {
+        .Some(true) => "${theme.plain}${theme.added}✓$words"
+        .Some(false) => "${theme.plain}${theme.removed}✗$words"
+        .None => visible(end)
+    }
+}
+
+priv const PLAIN: str = "\x1b[0m"
 
 /// Breaks a row that is too wide. What gives it a look takes no room, and goes on in the next part.
 priv fn broken(row: str, width: u64) -> Vec<str> {
@@ -42,8 +83,16 @@ priv fn broken(row: str, width: u64) -> Vec<str> {
     while at < text.len() {
         if text[at..].starts_with("\x1b[") {
             let end = (text.find_from("m", at) ?? text.len() - 1) + 1
-            look = text[at..end].clone()
-            part.push(look)
+            let one: str = text[at..end]
+            look = if one == PLAIN { "" } else { "$look$one" }
+            part.push(one)
+            at = end
+            continue
+        }
+        // Where a link leads to takes no room either.
+        if text[at..].starts_with("\x1b]") {
+            let end = std.num.min((text.find_from("\x1b\\", at) ?? text.len()) + 2, text.len())
+            part.push(text[at..end])
             at = end
             continue
         }
@@ -63,7 +112,7 @@ priv fn broken(row: str, width: u64) -> Vec<str> {
 }
 
 /// A command, before it is run.
-priv fn command_card(theme: Theme, command: str, fence: Fence, stays: bool, width: u64) -> str {
+priv fn command_card(theme: Theme, command: str, fence: Fence, stays: bool, width: u64) -> Card {
     let lexer = syntax.start("sh")
     let rows = [ tinted(theme, mut lexer, visible(line)) for line in command.lines() ]
     let place = match fence {
@@ -78,65 +127,78 @@ priv fn command_card(theme: Theme, command: str, fence: Fence, stays: bool, widt
         let warning = "${theme.accent}It can fetch from the internet, and send there.${theme.plain}"
         out.push(card_body(theme, [warning], width))
     }
-    "\n$out${card_end(theme, "")}"
+    Card { shown: "\n$out" }
 }
 
 /// A server that a project wants to have started.
-priv fn server_card(theme: Theme, name: str, line: str, width: u64) -> str {
+priv fn server_card(theme: Theme, name: str, line: str, width: u64) -> Card {
     let is_far = line.starts_with("https://") || line.starts_with("http://")
     let starts = "This project starts it. It is not in the sandbox, and can do what you can."
     let words = if is_far { "This project uses it. It gets to see what its tools are given." } else { starts }
     let warning = "${theme.accent}$words${theme.plain}"
     let body = card_body(theme, [visible(line), warning], width)
-    "\n${card_top(theme, "start", "$name, a server for tools")}$body${card_end(theme, "")}"
+    Card { shown: "\n${card_top(theme, "start", "$name, a server for tools")}$body" }
 }
 
 /// A tool of a server, with what it would be given.
-priv fn outer_card(theme: Theme, server: str, tool: str, arguments: str, width: u64) -> str {
+priv fn outer_card(theme: Theme, server: str, tool: str, arguments: str, width: u64) -> Card {
     let lexer = syntax.start("json")
     let given = std.json.format_pretty(arguments) ?? arguments
     let rows = [ tinted(theme, mut lexer, visible(line)) for line in given.lines() ]
-    "\n${card_top(theme, "use", "$tool of $server")}${card_body(theme, rows, width)}${card_end(theme, "")}"
+    Card { shown: "\n${card_top(theme, "use", "$tool of $server")}${card_body(theme, rows, width)}" }
 }
 
 /// A page that would be read.
-priv fn page_card(theme: Theme, url: str, host: str, width: u64) -> str {
+priv fn page_card(theme: Theme, url: str, host: str, width: u64) -> Card {
     let warning = "${theme.accent}$host gets to see this address.${theme.plain}"
     let body = card_body(theme, [visible(url), warning], width)
-    "\n${card_top(theme, "read", "a page of the web")}$body${card_end(theme, "")}"
+    Card { shown: "\n${card_top(theme, "read", "a page of the web")}$body" }
+}
+
+/// Going on although a lot was used.
+priv fn limit_card(theme: Theme, used: u64, more: u64, width: u64) -> Card {
+    let words = "Going on allows ${short_number(more)} more."
+    let top = card_top(theme, "limit", "this session has used ${short_number(used)} tokens")
+    Card { shown: "\n$top${card_body(theme, [words], width)}" }
 }
 
 /// Commands that would run after every change.
-priv fn checks_card(theme: Theme, commands: Vec<str>, fence: Fence, width: u64) -> str {
+priv fn checks_card(theme: Theme, commands: Vec<str>, fence: Fence, width: u64) -> Card {
     let top = card_top(theme, "check", "after changes in this project")
     let rows = commands.clone()
     if fence == .Open {
         let warning = "They run by themselves from then on, and can do what you can."
         rows.push("${theme.accent}$warning${theme.plain}")
     }
-    "$top${card_body(theme, rows, width)}${card_end(theme, "")}"
+    Card { shown: "$top${card_body(theme, rows, width)}" }
 }
 
 /// A check that was run: one line when it passed, and its last lines when it did not.
 priv fn checked_line(theme: Theme, command: str, is_passed: bool, time: str) -> str {
-    let (look, sign) = if is_passed { (theme.added.clone(), "✓") } else { (theme.removed.clone(), "✗") }
-    "$look$sign${theme.plain} ${visible(command)}${theme.quiet}$time${theme.plain}\n"
+    let sign = if is_passed {
+        "${theme.added}✓${theme.plain}"
+    } else if theme.label.is_empty() {
+        "✗"
+    } else {
+        "${theme.label} FAILED ${theme.plain}"
+    }
+    "$sign ${visible(command)}${theme.quiet}$time${theme.plain}\n"
 }
 
 /// How a command ended, with its last lines.
-priv fn output_card(theme: Theme, output: str, end: str, width: u64) -> str {
-    let lines = output.trim().lines()
+priv fn output_card(theme: Theme, output: str, end: str, is_good: Option<bool>, width: u64) -> str {
+    let lines = seen_lines(output)
     let first = lines.len() - std.num.min(lines.len(), LAST_LINES)
     let rows: Vec<str> = []
     if first > 0 { rows.push("${theme.quiet}($first lines above)") }
     for line in lines[first..] {
         if !line.is_empty() { rows.push("${theme.quiet}${fitting(line, std.num.max(width, 12) - 2)}") }
     }
-    "${card_body(theme, rows, width)}${card_end(theme, end)}"
+    "${card_body(theme, rows, width)}${ended_card(theme, outcome(theme, end, is_good))}"
 }
 
 /// A change to a file: the lines that differ, with some around them.
-priv fn change_card(theme: Theme, change: Change, folder: str, width: u64) -> str {
+priv fn change_card(theme: Theme, change: Change, folder: str, width: u64) -> Card {
     let before = change.before.clone() ?? ""
     let edits = diff.diff_lines(std.bytes.of_str(before), std.bytes.of_str(change.after))
     let old = before.lines()
@@ -147,14 +209,37 @@ priv fn change_card(theme: Theme, change: Change, folder: str, width: u64) -> st
     for hunk in diff.group_hunks(edits, AROUND) {
         if !rows.is_empty() { rows.push("${theme.quiet}    ⋯") }
         let lexer = syntax.start(language)
-        for edit in hunk.edits {
+        // Which words of the lines that come next are new, when they stand for as many old ones.
+        let come: Vec<Vec<Part>> = []
+        for number in 0..hunk.edits.len() {
+            let edit = hunk.edits[number]
             match edit.op {
-                .Delete => for i in edit.a_start..edit.a_start + edit.a_len {
-                    rows.push("${theme.removed}${numbered(i)} - ${visible(old[i])}")
+                .Delete => {
+                    let is_last = number + 1 == hunk.edits.len()
+                    let is_pair = !is_last && hunk.edits[number + 1].op == .Insert
+                        && hunk.edits[number + 1].b_len == edit.a_len
+                    come = []
+                    for k in 0..edit.a_len {
+                        let line = visible(old[edit.a_start + k])
+                        let gone: Vec<Part> = []
+                        if is_pair {
+                            let beside = visible(new[hunk.edits[number + 1].b_start + k])
+                            let (before, after) = different_words(line, beside)
+                            gone = before.clone()
+                            come.push(after.clone())
+                        }
+                        let shown = underlined(theme, line, gone)
+                        rows.push("${theme.removed}${numbered(edit.a_start + k)} - $shown")
+                    }
                 }
-                .Insert => for i in edit.b_start..edit.b_start + edit.b_len {
-                    let code = tinted(theme, mut lexer, visible(new[i]))
-                    rows.push("${theme.added}${numbered(i)} + ${theme.plain}$code")
+                .Insert => {
+                    for k in 0..edit.b_len {
+                        let i = edit.b_start + k
+                        let code = tinted(theme, mut lexer, visible(new[i]))
+                        if k < come.len() { code = underlined(theme, code, come[k]) }
+                        rows.push("${theme.added}${numbered(i)} + ${theme.plain}$code")
+                    }
+                    come = []
                 }
                 .Equal => for i in edit.b_start..edit.b_start + edit.b_len {
                     let code = tinted(theme, mut lexer, visible(new[i]))
@@ -164,11 +249,11 @@ priv fn change_card(theme: Theme, change: Change, folder: str, width: u64) -> st
         }
     }
     let count = diff.stats(edits)
-    let path = change.path.clone()
-    let name = if is_below(folder, path) { path[folder.len() + 1..].clone() } else { path }
+    let name = name_inside(folder, change.path)
     let title = if change.before.is_some() { "change" } else { "new" }
+    let top = card_top_of_file(theme, title, change.path, name)
     let sum = "+${count.added} -${count.deleted}"
-    "\n${card_top(theme, title, name)}${card_body(theme, rows, width)}${card_end(theme, sum)}"
+    Card { shown: "\n$top${card_body(theme, rows, width)}", sum }
 }
 
 priv fn numbered(index: u64) -> str {

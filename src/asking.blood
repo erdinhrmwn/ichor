@@ -103,14 +103,6 @@ priv fn shown_steps(theme: Theme, before: Vec<Step>, now: Vec<Step>, width: u64)
     out
 }
 
-/// Where a task is, such as `2/5 Write the test`, or nothing.
-priv fn step_now(steps: Vec<Step>) -> str {
-    for i in 0..steps.len() {
-        if steps[i].state == DOING { return "${i + 1}/${steps.len()} ${steps[i].step}" }
-    }
-    ""
-}
-
 /// The steps for the model, when what was said before has been summed up.
 priv fn steps_again(steps: Vec<Step>) -> str {
     if steps.is_empty() { return "" }

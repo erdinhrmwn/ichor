@@ -102,7 +102,7 @@ priv fn show_difference(desk: Desk) needs { std.sys.Fs, std.sys.Env, std.sys.Std
         } else if one.after is .Some(after) {
             let path = "${desk.folder}/${one.path}"
             let change = Change { path, before: one.before.clone(), after: after.clone() }
-            say(change_card(desk.theme, change, desk.folder, screen_width()))
+            say(change_card(desk.theme, change, desk.folder, screen_width()).whole(desk.theme))
         } else {
             say(noted(desk.theme, "gone", one.path))
         }

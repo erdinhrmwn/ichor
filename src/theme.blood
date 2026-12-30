@@ -20,7 +20,12 @@ pub struct Theme {
     pub literal: str
     pub added: str
     pub removed: str
+    /// Words of a line that are different.
+    pub underline: str
+    pub no_underline: str
     pub plain: str
+    /// Whether names of files can be clicked.
+    pub has_links: bool = false
 }
 
 /// No colours at all, for files and other programs.
@@ -36,6 +41,8 @@ pub fn Theme.none() -> Theme {
         literal: ""
         added: ""
         removed: ""
+        underline: ""
+        no_underline: ""
         plain: ""
     }
 }
@@ -53,6 +60,8 @@ pub fn Theme.simple() -> Theme {
         literal: "\x1b[33m"
         added: "\x1b[32m"
         removed: "\x1b[31m"
+        underline: "\x1b[4m"
+        no_underline: "\x1b[24m"
         plain: "\x1b[0m"
     }
 }
@@ -62,8 +71,17 @@ pub fn Theme.full() -> Theme {
     Theme {
         label: "\x1b[1;38;2;255;255;255;48;2;220;31;58m"
         accent: "\x1b[1;38;2;244;50;80m"
+        has_links: true
         ..Theme.simple()
     }
+}
+
+/// A name in the margin, on a red ground where there are colours.
+priv fn stamped(theme: Theme, name: str) -> str {
+    if theme.label.is_empty() { return in_margin(name) }
+    let stamp = " ${std.text.ascii_upper_str(name.replace("?", ""))} "
+    let gap = " ".repeat(std.num.max(MARGIN, stamp.len() + 1) - stamp.len())
+    "${theme.label}$stamp${theme.plain}$gap"
 }
 
 /// What fits the terminal, by what it says of itself. See https://no-color.org for `NO_COLOR`.

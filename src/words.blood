@@ -1,0 +1,99 @@
+/// Which words of a changed line are different.
+namespace ichor
+
+/// A part of a line, in bytes.
+@derive(Copy, Eq, Show)
+priv struct Part { start: u64, end: u64 }
+
+/// Longer lines are made by programs, and nobody reads their words.
+priv const LONGEST_COMPARED: u64 = 1_000
+
+/// Where the words of two lines differ. Nothing when they have so little in common that all of it is new.
+priv fn different_words(old: str, new: str) -> (Vec<Part>, Vec<Part>) {
+    if old.len() > LONGEST_COMPARED || new.len() > LONGEST_COMPARED { return ([], []) }
+    let (before, after) = (parts_of_line(old), parts_of_line(new))
+    let edits = diff.diff_lines(one_a_line(old, before), one_a_line(new, after))
+    let gone: Vec<Part> = []
+    let come: Vec<Part> = []
+    let same: u64 = 0
+    for edit in edits {
+        match edit.op {
+            .Equal => for part in before[edit.a_start..edit.a_start + edit.a_len] {
+                if !old[part.start..part.end].trim().is_empty() { same += part.end - part.start }
+            }
+            .Delete => gone.push(Part {
+                start: before[edit.a_start].start
+                end: before[edit.a_start + edit.a_len - 1].end
+            })
+            .Insert => come.push(Part {
+                start: after[edit.b_start].start
+                end: after[edit.b_start + edit.b_len - 1].end
+            })
+        }
+    }
+    if same * 3 < std.num.max(old.trim().len(), new.trim().len()) { ([], []) } else { (gone, come) }
+}
+
+/// The words of a line, and each sign and space between them.
+priv fn parts_of_line(line: str) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let was_word = false
+    let at: u64 = 0
+    while at < line.len() {
+        let next = std.text.next_grapheme(line, at)
+        let is_letter = is_word(line[at..next])
+        if is_letter && was_word {
+            out[out.len() - 1].end = next
+        } else {
+            out.push(Part { start: at, end: next })
+        }
+        was_word = is_letter
+        at = next
+    }
+    out
+}
+
+/// So that what compares lines can compare words.
+priv fn one_a_line(line: str, parts: Vec<Part>) -> Vec<u8> {
+    let out = ""
+    // A word that is the end of a line itself would count as two.
+    for part in parts {
+        let word = "${line[part.start..part.end]}"
+        out.push("${word.replace("\n", " ")}\n")
+    }
+    std.bytes.of_str(out)
+}
+
+/// Underlines parts of a row that may have looks in it already. The parts are counted without these.
+priv fn underlined(theme: Theme, row: str, parts: Vec<Part>) -> str {
+    if theme.underline.is_empty() || parts.is_empty() { return row.clone() }
+    let out = ""
+    let seen: u64 = 0
+    let number: u64 = 0
+    let is_on = false
+    let at: u64 = 0
+    while at < row.len() {
+        if row[at..].starts_with("\x1b[") {
+            let end = (row.find_from("m", at) ?? row.len() - 1) + 1
+            out.push(row[at..end])
+            // The end of a colour ends this as well.
+            if is_on { out.push(theme.underline) }
+            at = end
+            continue
+        }
+        if !is_on && number < parts.len() && seen == parts[number].start {
+            out.push(theme.underline)
+            is_on = true
+        }
+        let next = std.text.next_grapheme(row, at)
+        out.push(row[at..next])
+        seen += next - at
+        at = next
+        if is_on && seen >= parts[number].end {
+            out.push(theme.no_underline)
+            is_on = false
+            number += 1
+        }
+    }
+    if is_on { "$out${theme.no_underline}" } else { out }
+}

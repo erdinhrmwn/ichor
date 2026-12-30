@@ -49,7 +49,10 @@ function startSession(session) {
     const line = document.createElement('p');
     line.className = 'quiet';
     line.id = 'question';
-    line.textContent = `${'allow?'.padEnd(8, '\u00a0')}${question.hint}`;
+    const stamp = document.createElement('span');
+    stamp.className = 'allow';
+    stamp.textContent = 'Allow';
+    line.append(...(question.hint ? [stamp, ' ', question.hint] : []));
     const list = document.createElement('ul');
     list.setAttribute('role', 'group');
     if (question.hint) list.setAttribute('aria-labelledby', line.id);

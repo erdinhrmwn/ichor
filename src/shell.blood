@@ -9,6 +9,10 @@ priv const MOST_OUTPUT: u64 = 4_000_000
 priv const SHOWN_START: u64 = 8_000
 priv const SHOWN_END: u64 = 16_000
 
+/// While a command runs, the person sees the end of its output, a few times in a second.
+priv const NEWS: u64 = 100_000_000
+priv const LATEST_BYTES: u64 = 4_000
+
 /// A variable with one of these in its name is not for commands.
 priv const SECRET_WORDS: [str; 8] = [
     "TOKEN", "SECRET", "PASSWORD", "API_KEY", "APIKEY", "PRIVATE_KEY", "ACCESS_KEY", "CREDENTIAL"
@@ -22,14 +26,21 @@ priv fn run_command(folder: str, line: str, fence: Fence) -> str
     fails { ToolError }
 {
     let done = run_timed(folder, line, fence)?
-    Person.tell(.Ran { output: done.output.clone(), end: done.end.clone(), tenths: done.tenths })
+    done.tell()
     "${done.output}\n(${done.end})"
 }
 
 /// What came of a command.
 pub struct Done { pub output: str, pub end: str, pub tenths: u64 }
 
-pub fn Done.is_good(d: Done) -> bool { d.end == "exit status 0" }
+pub fn Done.is_good(d: Done) -> bool { is_good_end(d.end) }
+
+priv fn is_good_end(end: str) -> bool { end == "exit status 0" }
+
+pub fn Done.tell(d: Done) needs { Person } {
+    let (output, end) = (d.output.clone(), d.end.clone())
+    Person.tell(.Ran { output, end, tenths: d.tenths, is_good: .Some(d.is_good()) })
+}
 
 /// Runs a command, while the person sees that it takes time.
 priv fn run_timed(folder: str, line: str, fence: Fence) -> Done
@@ -104,9 +115,18 @@ priv fn watch(mut child: std.sys.IoChild, mut written: std.bytes.Bytes) -> RunEn
 {
     let last = std.sys.Clock.now() + LONGEST_RUN * 1_000_000_000
     let is_open = true
+    let told: u64 = 0
+    let told_at: u64 = 0
     loop () {
         if Stop.is_asked() { return .Stopped }
         Person.tell(.Passes)
+        let now = std.sys.Clock.now()
+        if written.len() > told && now >= told_at + NEWS {
+            told = written.len()
+            told_at = now
+            let start = told - std.num.min(told, LATEST_BYTES)
+            Person.tell(.Writes(std.text.from_utf8_lossy(written.view_of()[start..])))
+        }
         if std.sys.Clock.now() > last { return .TooLong }
         if written.len() > MOST_OUTPUT { return .TooMuch }
         if is_open {

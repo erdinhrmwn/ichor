@@ -22,14 +22,20 @@ Sometimes the model has a question of its own, with answers to choose from. Take
 
 ## Write while it works
 
-You do not have to wait for the end. Write a line while Ichor works and press Return: the model gets it with its next step. Until then the line waits below, marked `next`. A command such as `/undo` is marked `then`, as it waits until the task is over.
+You do not have to wait for the end. Write a line while Ichor works and press Return: the model gets it with its next step. Until then the line waits below, marked `next`. The up arrow takes the last one back, so that you can change it. A command such as `/undo` is marked `then`, as it waits until the task is over.
 
 - When the task is over before that, your line becomes the next task.
 - Commands such as `/status` wait until the task is over.
 - When Ichor needs an answer while you are writing, it waits until you have sent or deleted your line. So no letter of it is taken for a yes.
 - Ctrl-C stops the task. What you wrote and nobody has read yet is back in the input.
 
-For a longer task the model shows its steps first, and then tells you which ones are done. When a task has taken a while, or there is a question, your terminal calls you: with a message in iTerm2, Ghostty and WezTerm, and with its bell elsewhere. `/settings` turns that off.
+While a command runs, you see the last lines that it writes. For a longer task the model names its steps first, and they stay below with how many are done.
+
+When a task has changed files, it ends with a list of them, how long it took and how many tokens it used. In terminals that support links, a click on the name of a file opens it.
+
+Do you prefer a screen where nothing moves? Turn `motion` off in `/settings`.
+
+When a task has taken a while, or there is a question, your terminal calls you: with a message in iTerm2, Ghostty and WezTerm, and with its bell elsewhere. `/settings` turns that off.
 
 ## Run a command yourself
 
@@ -93,7 +99,7 @@ It reads the text of a page, and runs none of its scripts. So pages that need a 
 
 Some questions take reading a lot of files. For those the model can send out up to four agents at once. Each starts with an empty conversation, reads and searches on its own, and comes back with a report. Your own conversation stays short.
 
-These agents cannot change files, run commands or send out agents of their own. You see by its title what each one looks for. While they work, the moving line shows how many tokens they have used.
+These agents cannot change files, run commands or send out agents of their own. While they work, each one has a row with its title, how many tokens it has used and what it looks at.
 
 Those tokens count towards your session. All agents of one round together get 600,000 at most, one of them 250,000, and never more than half of what your session has left. Before an agent would pass its share, it stops looking and reports what it has found.
 
@@ -172,7 +178,7 @@ Type `/` to choose one.
 | `/think` | Asks the model to think less or more |
 | `/permissions` | Lists what runs without asking in this project |
 | `/mcp` | Lists tool servers and their tools |
-| `/settings` | Shows or hides the model's thinking, looks for new versions or not, calls you or not, and turns on the [sandbox](safety.md#the-sandbox) |
+| `/settings` | Shows or hides the model's thinking, looks for new versions or not, calls you or not, keeps the screen still, and turns on the [sandbox](safety.md#the-sandbox) |
 | `/running` | Lists commands that run in the background, and stops them |
 | `/status` | Shows the server, model, mode, context and tokens |
 | `/undo` | Takes back the file changes of the last task |
@@ -203,7 +209,7 @@ Type `/` to choose one.
 
 Everything that was said goes to the model again with every step. So once a conversation is long, Ichor leaves out what tools answered a while ago, and says how much that was. The model can read it again when it needs it.
 
-A conversation that no longer fits the model is summarized, and the task goes on. Your task, and what you wrote while Ichor worked on it, stay word for word. When the model does not write a summary, Ichor goes on with the end of the conversation, cut short. If your server says how large the context is, a bar below the input shows how full it is.
+A conversation that no longer fits the model is summarized, and the task goes on. The status line shows in red how full it is when that comes near. Your task, and what you wrote while Ichor worked on it, stay word for word. When the model does not write a summary, Ichor goes on with the end of the conversation, cut short. If your server says how large the context is, a bar below the input shows how full it is.
 
 ## When something goes wrong
 

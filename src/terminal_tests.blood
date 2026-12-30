@@ -4,7 +4,7 @@ test "a change is shown with the lines around it, and their numbers" {
     let before = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n10\n11\n12\n13\nend\n"
     let after = before.replace("five", "FIVE\nand a half").replace("end", "END")
     let change = Change { path: "/p/a.txt", before: .Some(before), after }
-    assert change_card(Theme.none(), change, "/p", 80) == """
+    assert change_card(Theme.none(), change, "/p", 80).whole(Theme.none()) == """
 
         ╭─ change  a.txt
         │    2   two
@@ -29,19 +29,37 @@ test "a change is shown with the lines around it, and their numbers" {
 
 test "a new file is shown as a whole" {
     let change = Change { path: "/p/a.txt", before: .None, after: "one\ntwo\n" }
-    let shown = change_card(Theme.none(), change, "/p", 80)
+    let shown = change_card(Theme.none(), change, "/p", 80).whole(Theme.none())
     assert shown == "\n╭─ new  a.txt\n│    1 + one\n│    2 + two\n╰─ +2 -0\n"
 }
 
 test "a long command is shown to its end, and what would hide something is visible" {
-    let shown = command_card(Theme.none(), "echo aaaaaaaaaaaaaaaaaaaaaa; rm x\x1b[2K", .Open, false, 22)
+    let command = "echo aaaaaaaaaaaaaaaaaaaaaa; rm x\x1b[2K"
+    let shown = command_card(Theme.none(), command, .Open, false, 22).whole(Theme.none())
     assert shown == "\n╭─ run  \n│ echo aaaaaaaaaaaaaaa\n│ aaaaaaa; rm x�[2K\n╰─\n"
-    assert command_card(Theme.none(), "a", .Online, false, 80).contains("internet, and send there")
+    assert command_card(Theme.none(), "a", .Online, false, 80).shown.contains("internet, and send there")
 }
 
 test "of the output of a command the last lines are shown" {
-    let shown = output_card(Theme.none(), "1\n2\n3\n4\n5\n6\n7\n8\n", "exit status 0", 80)
+    let shown = output_card(Theme.none(), "1\n2\n3\n4\n5\n6\n7\n8\n", "exit status 0", .None, 80)
     assert shown == "│ (2 lines above)\n│ 3\n│ 4\n│ 5\n│ 6\n│ 7\n│ 8\n╰─ exit status 0\n"
+}
+
+test "how something ended is seen before it is read" {
+    let look = Theme.none()
+    assert output_card(look, "", "exit status 0", .Some(true), 80) == "╰─ ✓ exit status 0\n"
+    assert output_card(look, "", "exit status 1", .Some(false), 80) == "╰─ ✗ exit status 1\n"
+    assert checked_line(Theme.simple(), "make", false, "").contains(" FAILED ")
+    let card = Card { shown: "", sum: "+1 -0" }
+    assert card.closed(look, "yes") == "╰─ +1 -0  yes\n"
+    assert Card { shown: "" }.closed(look, "no") == "╰─ no\n"
+}
+
+test "a folder that does not fit is shown by its name" {
+    let place = "~/work/shop"
+    assert status_row("m", place, 60) == "  ·  m  ·  / commands  @ files  ·  ~/work/shop"
+    assert status_row("m", place, 42) == "  ·  m  ·  / commands  @ files  ·  …/shop"
+    assert status_row("m", place, 20) == "  ·  m  ·  …/shop" && status_row("m", place, 8) == "  ·  m"
 }
 
 test "numbers and code are easy to read" {
