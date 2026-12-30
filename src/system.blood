@@ -138,10 +138,6 @@ priv shareable extern service Console {
         = "ReadConsoleInputW"
 }
 
-/// curl comes with all three systems. On Windows it is looked up in the folders for programs, and never in
-/// the project.
-priv fn curl() -> str { if std.os.target() is .Windows { "curl" } else { "/usr/bin/curl" } }
-
 /// The program that runs a line, and what it is given. PowerShell is on every Windows.
 priv fn shell_words(line: str) -> Vec<str> needs { std.sys.Env } {
     if !(std.os.target() is .Windows) { return ["/bin/sh", "-c", line.clone()] }

@@ -70,6 +70,9 @@ priv fn straighten_git(folder: str, fence: Fence) needs { std.sys.Fs } {
     if (try std.sys.Fs.list(git)).is_ok() { std.sys.Fs.remove("$git/$REDIRECT") ?? () }
 }
 
+/// In quotes, as the rules of macOS are written.
+priv fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
 /// What macOS lets a command do: read what is not secret, write in the project and where programs keep what
 /// they can make again, and reach the internet only when the person allowed that.
 priv fn rules_for_macos(folder: str, home: str, internet: bool) -> str {

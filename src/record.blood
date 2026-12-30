@@ -50,9 +50,7 @@ priv fn keep(began: str, record: Record)
     make_own_folder(folder)?
     // Written beside it first, so that a full disk does not cost what was kept before.
     let file = "$folder/$began.json"
-    let new = "$file.${own_number()}.new"
-    std.sys.write_text(new, std.json.encode(record))?
-    std.sys.Fs.rename(new, file)?
+    write_beside(file, "$file.${own_number()}.new", std.json.encode(record))?
 }
 
 /// Keeps the conversation of a desk. When another Ichor has gone on with the same one meanwhile, this one

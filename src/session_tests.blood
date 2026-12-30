@@ -39,6 +39,7 @@ pub fn Session.work(mut s: Session, task: str) -> Ending
 pub layer Outer.Script: Outer {
     fn start(_plan: ServerPlan, _folder: str) -> Vec<OuterTool> { [] }
     fn call(server: str, tool: str, arguments: str) -> str { "$server $tool $arguments" }
+    fn read_page(url: str) -> Page { Page { url: url.clone(), text: "a page" } }
 }
 
 /// Agents that report their task again.
@@ -77,7 +78,7 @@ pub layer Stop.Never: Stop {
     fn let_end() {}
 }
 
-priv layer Stop.Always: Stop {
+pub layer Stop.Always: Stop {
     fn is_asked() -> bool { true }
     fn is_key_coming() -> bool { false }
     fn forget() {}

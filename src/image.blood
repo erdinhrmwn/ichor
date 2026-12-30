@@ -20,7 +20,7 @@ priv const LONGEST_SIDE: u32 = 1_568
 priv const LARGEST_DATA: u64 = 1_400_000
 /// About how many tokens an image takes. Every model counts in its own way.
 priv const IMAGE_TOKENS: u64 = 1_600
-/// So many characters of images go along with a request, the latest first. curl takes about 10 million.
+/// So many characters of images go along with a request, the latest first. Servers refuse much more.
 priv const MOST_IMAGE_DATA: u64 = 6_000_000
 
 /// Names of files that hold an image. HEIC is among them so that the person is told why it is not shown.

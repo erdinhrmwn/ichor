@@ -76,16 +76,20 @@ test "links lead where a browser would go" {
     let cases = [
         ("next", "https://a.b/docs/next"), ("../up/", "https://a.b/up/"), ("/top", "https://a.b/top")
         ("//c.d/e", "https://c.d/e"), ("http://c.d", "http://c.d"), ("?y=2", "https://a.b/docs/page?y=2")
+        ("a é", "https://a.b/docs/a%20%C3%A9")
     ]
     for (link, target) in cases { assert target_of(from, link) == .Some(target.clone()) }
     for link in ["#part", "", "javascript:alert(1)"] { assert target_of(from, link).is_none() }
 }
 
-test "what curl says of an answer is taken apart" {
-    let got = got_in("line\n\n302\ttext/HTML; charset=utf-8\thttps://a.b/c")
+test "what counts of an answer is found" {
+    let headers = http.ClientHeaders.new()
+    headers.set("content-type", "text/HTML; charset=utf-8")?
+    headers.set("Location", "../c")?
+    let heard = Heard { status: 302, headers, bytes: std.bytes.of_str("line\n"), trouble: .None }
+    let got = got_in(heard, address_in("https://a.b/x/y")?)
     assert got.status == 302 && got.kind == "text/html; charset=utf-8"
     assert got.leads_to == "https://a.b/c" && got.body == "line\n"
-    assert got_in("\n000").status == 0
 }
 
 test "a long page is read in parts" {

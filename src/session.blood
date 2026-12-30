@@ -949,7 +949,7 @@ priv fn Session.use_outer(mut s: Session, tool: OuterTool, arguments: str) -> st
 }
 
 priv fn Session.use_tool(mut s: Session, tool: Tool, arguments: str) -> str
-    needs { Person, Stop, Jobs, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
+    needs { Person, Outer, Stop, Jobs, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
     fails { ToolError }
 {
     match tool {
@@ -1073,7 +1073,7 @@ priv fn Session.start(mut s: Session, given: RunArguments) -> str
 
 /// Reads a page. Every server needs a yes, as an address can carry something out of the project.
 priv fn Session.visit(mut s: Session, given: PageArguments) -> str
-    needs { Person, Stop, std.sys.Fs, std.sys.Process, std.sys.Env }
+    needs { Person, Outer, std.sys.Fs, std.sys.Env }
     fails { ToolError }
 {
     if s.page is .Some(page) {
@@ -1094,7 +1094,7 @@ priv fn Session.visit(mut s: Session, given: PageArguments) -> str
         }
     }
     Person.tell(.Waits(.Fetching))
-    let fetched = try fetch_page(given.url)
+    let fetched = try Outer.read_page(given.url)
     Person.tell(.Goes)
     let page = fetched?
     // Under the address that was asked for, or reading on would fetch it again.

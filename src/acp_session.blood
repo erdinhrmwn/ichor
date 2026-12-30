@@ -43,6 +43,11 @@ priv struct AcpResource { uri: str = "", text: Option<str> = .None }
 /// A conversation, as the program that Ichor starts for it. A thread of its own listens to the editor.
 priv fn talk_to_editor(number: u64, id: str, server: Server, is_fenced: bool) -> u8
     needs {
+        std.sys.Dns,
+        std.sys.Net,
+        std.sys.Random,
+        std.sys.TlsRoots,
+        std.sys.Poll,
         Client,
         std.tasks.Tasks,
         std.sys.Fs,
@@ -63,6 +68,11 @@ priv fn talk_to_editor(number: u64, id: str, server: Server, is_fenced: bool) ->
 
 priv fn begin_talk(number: u64, id: str, first: jsonrpc.Request, server: Server, is_fenced: bool)
     needs {
+        std.sys.TlsRoots,
+        std.sys.Random,
+        std.sys.Poll,
+        std.sys.Dns,
+        std.sys.Net,
         Client,
         std.sys.Fs,
         std.sys.Process,
@@ -87,6 +97,7 @@ priv fn begin_talk(number: u64, id: str, first: jsonrpc.Request, server: Server,
     provide {
         Stop.ByEditor,
         Person.InEditor(number, id.clone(), folder.clone()),
+        Web.Live,
         Model.Live(server.clone()),
         Helpers.Live(server.clone()),
         Jobs.Live,

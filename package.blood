@@ -23,13 +23,26 @@ Package {
         Dep { name: "fuzzy", source: .Blood },
         Dep { name: "git", source: .Blood, caps: [.Env, .Fs] },
         Dep { name: "html", source: .Blood },
+        // The way to the server, with the encryption for it.
+        Dep {
+            name: "http"
+            source: .Blood
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+        },
         Dep { name: "image", source: .Blood },
         Dep { name: "jsonrpc", source: .Blood },
         Dep { name: "regex", source: .Blood },
         Dep { name: "semver", source: .Blood },
         Dep { name: "syntax", source: .Blood },
+        Dep { name: "tar", source: .Blood },
+        Dep { name: "tls", source: .Blood, caps: [.Fs] },
         // One call of macOS that lists a folder at once.
         Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true },
         Dep { name: "yaml", source: .Blood },
+        Dep { name: "zip", source: .Blood },
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] },
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] },
     ]
 }

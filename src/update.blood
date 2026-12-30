@@ -3,8 +3,16 @@ namespace ichor
 
 /// Leads to the page of the newest release, and so names its version.
 priv const NEWEST: str = "https://github.com/erdinhrmwn/ichor/releases/latest"
-/// The files of a version, as they were when it was released.
-priv const SOURCES: str = "https://raw.githubusercontent.com/erdinhrmwn/ichor"
+/// The files of a version.
+priv const RELEASES: str = "https://github.com/erdinhrmwn/ichor/releases/download"
+priv const CHECKSUMS: str = "SHA256SUMS"
+/// Seconds that a program may take to come, and bytes that it may have.
+priv const DOWNLOAD_PATIENCE: u64 = 300
+priv const LARGEST_PROGRAM: u64 = 100_000_000
+/// Everybody may run a program, but only its owner may write it: 755 in octal digits.
+priv const FOR_ALL: u32 = 493
+/// How Ichor starts itself to look for a new version, while the person works already.
+priv const LOOKER_OPTION: str = "--look"
 /// Seconds from one look for a new version to the next: a day.
 priv const UNTIL_NEXT_LOOK: i64 = 86_400
 priv const TAG: str = "/releases/tag/v"
@@ -33,20 +41,17 @@ priv fn newer_version() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     if is_newer(version, VERSION) { .Some(version) } else { .None }
 }
 
-/// Lets curl find out about the newest version, once a day. Nobody waits for that: the next start knows.
-/// Nothing is sent but the question itself.
+/// Finds out about the newest version, once a day. Nobody waits for that: the next start knows. Nothing is
+/// sent but the question itself.
 priv fn look_for_update() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     if !settings().looks_for_updates { return }
-    let file = newest_file()
     let now = std.sys.Clock.wall().ns
-    if (try std.sys.Fs.stat(file)).ok() is .Some(known) {
+    if (try std.sys.Fs.stat(newest_file())).ok() is .Some(known) {
         if now < known.modified.ns + UNTIL_NEXT_LOOK * 1_000_000_000 { return }
     }
-    // The folder is there once Ichor has been set up.
-    let command = std.sys.command(curl())
-    let words = ["--disable", "--silent", "--head", "--proto", "=https", "--max-time", "20", "--output"]
-    for word in words { std.sys.arg(mut command, word) }
-    for word in [file, NEWEST] { std.sys.arg(mut command, word) }
+    let program = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return }
+    let command = std.sys.command(program)
+    std.sys.arg(mut command, LOOKER_OPTION)
     command.env = .Some(clean_environment())
     let how = std.sys.SpawnOptions {
         stdin: .Null
@@ -57,46 +62,179 @@ priv fn look_for_update() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.
     }
     match try std.sys.spawn_io(command, how) {
         .Ok(child) => let_go(move child)
-        // Without curl there is no news, and the first task says what is missing.
         .Err(_) => {}
     }
 }
 
-/// Fetches a text of ours.
-priv fn fetch_ours(url: str, more: [str]) -> str needs { std.sys.Process, std.sys.Env } fails { ToolError } {
-    let command = std.sys.command(curl())
-    for word in ["--disable", "--silent", "--show-error", "--proto", "=https", "--max-time", "30"] {
-        std.sys.arg(mut command, word)
-    }
-    for word in more { std.sys.arg(mut command, word) }
-    std.sys.arg(mut command, url)
-    command.env = .Some(clean_environment())
-    command.stderr = .Capture
-    let end = std.sys.Process.run_status(command) catch {
-        std.sys.IoError { kind, .. } => fail ToolError { why: "curl did not run: $kind" }
-    }
-    if !(end.status is .Code(0)) { fail ToolError { why: start_of(end.stderr.trim(), GLIMPSE) } }
-    end.stdout
+/// What that program does. An answer without a version is kept as well, or it would be asked at every start.
+priv fn keep_newest() -> u8 needs { Web, Person, Stop, std.sys.Fs, std.sys.Env } {
+    // Without a connection nothing is known, and the next start asks again.
+    let place = page_of_newest() catch { ToolError { .. } => return 1 }
+    // The folder is there once Ichor has been set up.
+    std.sys.write_text(newest_file(), "$place\n") ?? ()
+    0
 }
 
-/// Gets the newest version, with the installer that was released with it.
-priv fn update() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+/// Where the page of the newest release is.
+priv fn page_of_newest() -> str needs { Web, Person, Stop } fails { ToolError } {
+    let answer = get_ours(NEWEST)?
+    answer.headers.get("Location") ?? ""
+}
+
+priv fn get_ours(url: str) -> Heard needs { Web, Person, Stop } fails { ToolError } {
+    if !url.starts_with("https://") {
+        fail ToolError { why: "the server leads to a place without encryption" }
+    }
+    let request = http.ClientRequest.get(url)
+        .with_timeout(within(DOWNLOAD_PATIENCE))
+        .with_header("User-Agent", "ichor/$VERSION") catch {
+            _ => fail ToolError { why: "nothing can be asked" }
+        }
+    let listener = Listener {}
+    let .Ok(asked) = try ask_web(request, LARGEST_PROGRAM, mut listener) else {
+        fail ToolError { why: "the answer is far too long" }
+    }
+    let .Some(heard) = asked else { fail ToolError { why: "stopped" } }
+    if heard.trouble is .Some(trouble) { fail ToolError { why: trouble.why.clone() } }
+    heard
+}
+
+/// A file of a version. GitHub keeps them elsewhere, and leads there.
+priv fn file_of(version: str, name: str) -> Vec<u8> needs { Web, Person, Stop } fails { ToolError } {
+    let url = "$RELEASES/v$version/$name"
+    for _ in 0..MOST_HOPS {
+        let heard = get_ours(url)?
+        if heard.status == 200 { return heard.bytes }
+        let next = heard.headers.get("Location") ?? ""
+        if heard.status < 300 || heard.status > 399 || next.is_empty() {
+            fail ToolError { why: "$name cannot be downloaded (status ${heard.status})" }
+        }
+        url = next
+    }
+    fail ToolError { why: "$name cannot be downloaded: it leads on and on" }
+}
+
+/// Gets the newest version, and puts it in the place of this one.
+priv fn update() -> u8
+    needs { Web, Person, Stop, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
+{
     try {
-        let answer = fetch_ours(NEWEST, ["--head"])?
-        let .Some(version) = version_in(answer) else {
+        let .Some(version) = version_in(page_of_newest()?) else {
             fail ToolError { why: "cannot tell which version is the newest" }
         }
         if !is_newer(version, VERSION) {
             say("ichor $VERSION is the newest version\n")
             return 0
         }
+        let folder = folder_of_program()?
+        let name = archive_for(std.os.target(), std.os.host_cpu())?
         say("From ichor $VERSION to $version\n")
-        let name = if std.os.target() is .Windows { "install.ps1" } else { "install.sh" }
-        run_installer(fetch_ours("$SOURCES/v$version/$name", ["--fail"])?, folder_of_program()?)?
+        let archive = file_of(version, name)?
+        let sums = std.text.from_utf8_lossy(file_of(version, CHECKSUMS)?)
+        if !is_whole(archive, name, sums) {
+            fail ToolError { why: "the download is damaged, and nothing was installed" }
+        }
+        put_in_place(program_in(archive, name)?, folder, version)?
+        say("Installed ichor $version to $folder\n")
+        0
     } catch {
         ToolError { why } => complain(why)
     }
 }
+
+/// The name of the download for a computer.
+priv fn archive_for(system: std.os.Os, chip: std.os.CpuArch) -> str fails { ToolError } {
+    match (system, chip) {
+        (.MacOs, .Aarch64) => "ichor-macos-arm64.tar.gz"
+        (.Linux, .Aarch64) => "ichor-linux-arm64.tar.gz"
+        (.Linux, .X86_64) => "ichor-linux-x86_64.tar.gz"
+        (.Windows, .X86_64) => "ichor-windows-x86_64.zip"
+        _ => fail ToolError { why: "there is no Ichor to download for this computer" }
+    }
+}
+
+/// Whether a download is what the list of checksums says.
+priv fn is_whole(archive: [u8], name: str, sums: str) -> bool {
+    let digest = std.enc.hex_str(std.crypto.sha256(archive))
+    sums.lines().any({ line => line == "$digest  $name" })
+}
+
+/// The program out of the archive.
+priv fn program_in(archive: [u8], name: str) -> Vec<u8> fails { ToolError } {
+    let found = if name.ends_with(".zip") { from_zip(archive) } else { from_tar(archive) }
+    found ?? fail ToolError { why: "there is no program in the download" }
+}
+
+priv fn from_zip(archive: [u8]) -> Option<Vec<u8>> {
+    let options = zip.Options.default()
+    let files = (try zip.Archive.from_bytes(archive)).ok() ?? return .None
+    (try files.bytes("ichor.exe", options)).ok()
+}
+
+priv fn from_tar(archive: [u8]) -> Option<Vec<u8>> {
+    let reader = tar.Reader.with_options(tar.Options.extract())
+    reader.push((try std.compress.gzip.decompress(archive, LARGEST_PROGRAM)).ok() ?? return .None)
+    reader.finish()
+    let is_ours = false
+    let out = std.bytes.Bytes.new()
+    loop {
+        match (try reader.next()).ok() ?? return .None {
+            .Entry { header } => is_ours = header.path == "ichor"
+            .Data { at, len } => {
+                if is_ours { out.push_bytes(reader.buffer()[at..at + len]) }
+            }
+            .EntryEnd => {
+                if is_ours { break }
+            }
+            .End | .NeedMore => return .None
+        }
+    }
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+/// Writes the program beside the old one, sees that it starts, and moves it there in one step. An Ichor that
+/// runs is not disturbed.
+priv fn put_in_place(program: Vec<u8>, folder: str, version: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { ToolError }
+{
+    let is_windows = std.os.target() is .Windows
+    let target = if is_windows { "$folder/ichor.exe" } else { "$folder/ichor" }
+    let new = if is_windows { "$folder/ichor.new.exe" } else { "$folder/.ichor.new" }
+    let old = "$target.old"
+    defer remove_quietly(new)
+    try {
+        std.sys.Fs.remove(new) ?? ()
+        let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(new), .CreateNew, FOR_ALL)?
+        let written = try std.sys.Fs.write_all(file, program)
+        std.sys.Fs.close(move file)?
+        if written is .Err(problem) { fail problem.clone() }
+        let command = std.sys.command(new)
+        std.sys.arg(mut command, "--version")
+        command.env = .Some(clean_environment())
+        let said = std.sys.Process.run_status(command)?
+        if said.stdout.trim() != "ichor $version" {
+            fail ToolError { why: "the new program does not start, and nothing was installed" }
+        }
+        // A program that runs cannot be replaced on Windows, but it can be moved aside.
+        if is_windows {
+            std.sys.Fs.remove(old) ?? ()
+            std.sys.Fs.rename(target, old)?
+        }
+        std.sys.Fs.rename(new, target) catch {
+            problem => {
+                if is_windows { std.sys.Fs.rename(old, target) ?? () }
+                fail problem
+            }
+        }
+        if is_windows { std.sys.Fs.remove(old) ?? () }
+    } catch {
+        std.sys.IoError { kind, .. } => fail ToolError { why: "it cannot be written to $folder: $kind" }
+        ToolError { why } => fail ToolError { why }
+    }
+}
+
+priv fn remove_quietly(path: str) needs { std.sys.Fs } { std.sys.Fs.remove(path) ?? () }
 
 /// The package manager that has installed a program, and what to run there. It would not know of a new one
 /// that came another way.
@@ -124,28 +262,4 @@ priv fn folder_of_program() -> str needs { std.sys.Fs, std.sys.Process } fails {
         fail ToolError { why: "$path was not put there by the installer, so it is left alone" }
     }
     folder
-}
-
-/// Runs the script of the installer, which shows on the terminal what it does.
-priv fn run_installer(script: str, folder: str) -> u8
-    needs { std.sys.Process, std.sys.Env }
-    fails { ToolError }
-{
-    let command = command_of(shell_words(script))
-    let env = clean_environment()
-    let place = if std.os.target() is .Windows { folder.replace("/", "\\") } else { folder.clone() }
-    env.push("ICHOR_BIN=$place")
-    command.env = .Some(env)
-    let how = std.sys.SpawnOptions {
-        stdin: .Null
-        stdout: .Inherit
-        stderr: .Inherit
-        ..std.sys.SpawnOptions.piped()
-    }
-    let end = try {
-        std.sys.IoChild.wait(std.sys.spawn_io(command, how)?)?
-    } catch {
-        std.sys.IoError { kind, .. } => fail ToolError { why: "the installer did not run: $kind" }
-    }
-    if end is .Code(0) { 0 } else { 1 }
 }

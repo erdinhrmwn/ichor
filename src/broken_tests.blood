@@ -78,7 +78,6 @@ test "servers can answer anything" (seed: u64, mut t: std.Tape) {
             speech.stop()
             assert !speech.is_on
             let _: Option<Reply> = try reply_in(text)
-            let _: Option<str> = try body_in(text)
             let _: Option<Vec<Offer>> = try offers_in(text)
             let _: Option<News> = try std.json.decode<News>(text)
             let _: Option<HelperLine> = try std.json.decode<HelperLine>(text)

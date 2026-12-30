@@ -64,7 +64,9 @@ pub fn main() -> u8 {
         if args.len() == 1 && args[0] == "setup" {
             return if set_up(theme_for(std.sys.Stdio.is_tty(1))).is_some() { 0 } else { 1 }
         }
-        if args.len() == 1 && args[0] == "update" { return update() }
+        if args.len() == 1 && ["update", LOOKER_OPTION].any({ one => one == args[0] }) {
+            return on_the_way(args[0] == "update")
+        }
         if args.len() > 0 && args[0] == "acp" {
             provide { std.os.Libc } { close_own_folder() }
             provide { std.tasks.PoolTasks, Post.Live, Environment } {
@@ -143,6 +145,7 @@ pub fn main() -> u8 {
                 provide {
                     Stop.AtCtrlC,
                     Person.InLines(folder),
+                    Web.Live,
                     Model.Live(server.clone()),
                     Helpers.Live(move server),
                     Jobs.Live,
@@ -153,6 +156,7 @@ pub fn main() -> u8 {
                     Stop.AtCtrlC,
                     Keys.Nobody,
                     Person.InScript(theme),
+                    Web.Live,
                     Model.Live(server.clone()),
                     Helpers.Live(move server),
                     Jobs.Live,
@@ -165,6 +169,7 @@ pub fn main() -> u8 {
                     Keys.Live,
                     Stop.AtCtrlC,
                     Person.AtTerminal(theme, folder),
+                    Web.Live,
                     Model.Live(server.clone()),
                     Helpers.Live(move server),
                     Jobs.Live,
@@ -177,9 +182,39 @@ pub fn main() -> u8 {
     }
 }
 
+/// Asks for the newest version: to install it, or only to know of it.
+priv fn on_the_way(is_wanted: bool) -> u8
+    needs {
+        std.sys.Net,
+        std.sys.Dns,
+        std.sys.Poll,
+        std.sys.Clock,
+        std.sys.Random,
+        std.sys.TlsRoots,
+        std.sys.Fs,
+        std.sys.Process,
+        std.sys.Env,
+        std.sys.Stdio,
+        std.sys.Tty,
+        std.sys.Signals,
+    }
+{
+    try {
+        provide { Stop.AtCtrlC, Keys.Nobody, Person.InScript(theme_for(std.sys.Stdio.is_tty(1))), Web.Live } {
+            if is_wanted { update() } else { keep_newest() }
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => complain("cannot listen for Ctrl-C: $kind")
+    }
+}
+
 /// Works for an editor. What is not a message of the protocol goes to the output for errors.
 priv fn serve_acp(options: Vec<str>) -> u8
     needs {
+        std.sys.Dns,
+        std.sys.Net,
+        std.sys.Random,
+        std.sys.TlsRoots,
         std.sys.Poll,
         Post,
         Environment,

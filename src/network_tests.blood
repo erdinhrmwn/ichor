@@ -1,4 +1,4 @@
-/// What becomes of an answer when the network fails, tried with curl and a server on this computer. The clock
+/// What becomes of an answer when the network fails, tried with a server on this computer. The clock
 /// is one on which waiting takes no time.
 namespace ichor
 
@@ -12,7 +12,7 @@ priv fn serve(listener: std.os.Fd, answers: Vec<str>) needs { std.sys.Net } fail
     }
 }
 
-/// Reads until the end of the body, as curl would tell of a broken connection otherwise.
+/// Reads until the end of the body, as the other side would see a broken connection otherwise.
 priv fn read_request(peer: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
     let all = std.bytes.Bytes.new()
     loop () {
@@ -38,14 +38,26 @@ priv fn http(status: str, body: str, length: u64) -> str {
 /// A stream that says hello.
 priv fn hello() -> str { "${piece_of("{\"content\":\"Hello\"}")}$END\n" }
 
+/// A place for a server on this computer, and its address.
+priv fn nearby() -> (std.os.Fd, str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+    let port = std.sys.Net.local_port(listener) catch {
+        problem => {
+            std.sys.Net.close_quiet(move listener)
+            fail problem
+        }
+    }
+    (move listener, "http://127.0.0.1:$port")
+}
+
 /// What Ichor makes of a server that gives these answers, and how many seconds it waited in between.
 priv fn asked(answers: [str]) -> (std.Result<str, ModelError>, u64)
-    needs { std.sys.Process, std.sys.Clock, std.sys.Net, std.tasks.Tasks, Person, Stop }
+    needs { Web, std.sys.Clock, std.sys.Net, std.tasks.Tasks, Person, Stop }
     fails { std.sys.IoError, SettingError }
 {
-    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+    let (listener, address) = nearby()?
     defer std.sys.Net.close_quiet(move listener)
-    let server = Server.new("http://127.0.0.1:${std.sys.Net.local_port(listener)?}", "")?
+    let server = Server.new(address, "")?
     scope {
         let serving = fork { serve(listener, answers.to_vec())? }
         let got = say_hello(server)
@@ -56,7 +68,7 @@ priv fn asked(answers: [str]) -> (std.Result<str, ModelError>, u64)
 
 /// Asks a server once.
 priv fn say_hello(server: Server) -> (std.Result<str, ModelError>, u64)
-    needs { std.sys.Process, std.sys.Clock, Person, Stop }
+    needs { Web, std.sys.Clock, Person, Stop }
 {
     let start = std.sys.Clock.now()
     let messages: Vec<Message> = [Message.new(.User, "Hi")]
@@ -71,10 +83,15 @@ priv fn say_hello(server: Server) -> (std.Result<str, ModelError>, u64)
 @timeout(ms: 30000)
 test "an answer that the network breaks off is asked for again" {
     provide {
-        std.sys.SystemProcess,
         std.sys.Net.Live,
+        std.sys.Poll.Live,
         std.sys.Clock.Test,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        std.sys.Dns.Live,
+        std.sys.Env.Test,
         std.tasks.PoolTasks,
+        Web.Live,
         Person.Willing,
         Stop.Never,
     } {
@@ -85,6 +102,7 @@ test "an answer that the network breaks off is asked for again" {
             ""
             http("200 OK", half, 9999)
             http("200 OK", half, 0)
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\ndata:"
             http("503 Service Unavailable", "{\"error\":{\"message\":\"busy\"}}", 0)
             http("200 OK", "data: {\"error\":{\"message\":\"Overloaded\"}}\n\n", 0)
         ]
@@ -98,16 +116,31 @@ test "an answer that the network breaks off is asked for again" {
 @timeout(ms: 30000)
 test "nothing is asked twice when the answer was whole, or the server means it" {
     provide {
-        std.sys.SystemProcess,
         std.sys.Net.Live,
+        std.sys.Poll.Live,
         std.sys.Clock.Test,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        std.sys.Dns.Live,
+        std.sys.Env.Test,
         std.tasks.PoolTasks,
+        Web.Live,
         Person.Willing,
         Stop.Never,
     } {
         // Some servers hang up before the end that they have announced.
         let (words, waited) = asked([http("200 OK", hello(), 9999)])?
         assert words == .Ok("Hello") && waited == 0
+        // What is no HTTP would be none the next time either.
+        let (odd, patience) = asked(["\u{1} what? \r\n\r\n"])?
+        assert odd is .Err(.Unreachable(_)) && patience == 0
+        let missing = http("404 Not Found", "<html>gone</html>", 0)
+        assert asked([missing])? == (.Err(.Refused { status: 404, why: "<html>gone</html>" }), 0)
+        // Whatever the server says of the key, it is not shown.
+        assert without_secret("wrong: k-1234567890", "k-1234567890") == "wrong: [key]"
+        assert without_secret("wrong: k-1234567890", "Bearer k-1234567890") == "wrong: [key]"
+        assert without_secret("ollama is busy", "ollama") == "ollama is busy"
+        assert without_secret("a key", "") == "a key"
         let no = http("401 Unauthorized", "{\"error\":{\"message\":\"wrong key\"}}", 0)
         assert asked([no])? == (.Err(.Refused { status: 401, why: "wrong key" }), 0)
     }
@@ -115,7 +148,19 @@ test "nothing is asked twice when the answer was whole, or the server means it" 
 
 @timeout(ms: 60000)
 test "a server that stays away is given up after a minute" {
-    provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.Clock.Test, Person.Willing, Stop.Never } {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Test,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        std.sys.Dns.Live,
+        std.sys.Env.Test,
+        std.tasks.PoolTasks,
+        Web.Live,
+        Person.Willing,
+        Stop.Never,
+    } {
         // Found and let go again, so that nobody listens there.
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
         let found = try std.sys.Net.local_port(listener)
@@ -126,20 +171,153 @@ test "a server that stays away is given up after a minute" {
     }
 }
 
-test "a program that writes without an end is stopped" {
-    if std.os.target() is .Windows { return }
-    provide { std.sys.SystemProcess, Person.Willing, Stop.Never } {
-        let is_stopped = false
-        let _ = talk_to(std.sys.command("/usr/bin/yes"), "", false, 100_000) catch {
-            TooLarge { .. } => {
-                is_stopped = true
-                .None
-            }
-            std.sys.IoError { .. } => .None
+/// Sends an answer in pieces of this size.
+priv fn serve_in_pieces(listener: std.os.Fd, answer: str, size: u64)
+    needs { std.sys.Net }
+    fails { std.sys.IoError }
+{
+    let peer = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move peer)
+    read_request(peer)?
+    let bytes = std.bytes.of_str(answer)
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min(at + size, bytes.len())
+        std.sys.Net.send(peer, bytes[at..end])?
+        at = end
+    }
+}
+
+/// Refuses a request as soon as it has seen its head.
+priv fn refuse_early(listener: std.os.Fd, answer: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let peer = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move peer)
+    let head = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(peer, mut head, 2_000)?
+    std.sys.Net.send(peer, std.bytes.of_str(answer))?
+}
+
+/// Answers so many requests on one connection.
+priv fn serve_on_one(listener: std.os.Fd, answer: str, times: u64)
+    needs { std.sys.Net }
+    fails { std.sys.IoError }
+{
+    let peer = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move peer)
+    for _ in 0..times {
+        read_request(peer)?
+        std.sys.Net.send(peer, std.bytes.of_str(answer))?
+    }
+}
+
+@timeout(ms: 30000)
+test "the next request goes over the same connection" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Test,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        std.sys.Dns.Live,
+        std.sys.Env.Test,
+        std.tasks.PoolTasks,
+        Web.Live,
+        Person.Willing,
+        Stop.Never,
+    } {
+        let (listener, address) = nearby()?
+        defer std.sys.Net.close_quiet(move listener)
+        let server = Server.new(address, "")?
+        let body = hello()
+        let answer = "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\n\r\n$body"
+        scope {
+            let serving = fork { serve_on_one(listener, answer, 3)? }
+            for _ in 0..3 { assert say_hello(server) == (.Ok("Hello"), 0) }
+            let _ = std.tasks.Task.join(move serving)
+            // That one has hung up since, which nobody has to know.
+            let again = fork { serve_on_one(listener, answer, 1)? }
+            let (words, _) = say_hello(server)
+            assert words == .Ok("Hello")
+            let _ = std.tasks.Task.join(move again)
         }
-        assert is_stopped
-        let echo = std.sys.command("/bin/cat")
-        let .Some((text, _)) = talk_to(echo, "short", false, 100_000)? else { assert false }
-        assert text == "short"
+    }
+}
+
+/// Somebody who has enough after a few looks.
+priv layer Stop.Soon: Stop {
+    let looks: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    fn is_asked() -> bool { looks.fetch_add(1, .SeqCst) > 3 }
+    fn is_key_coming() -> bool { true }
+    fn forget() {}
+    fn hold_end() {}
+    fn let_end() {}
+}
+
+@timeout(ms: 30000)
+test "a server that says too much, or nothing at all, is left" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Test,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        std.sys.Dns.Live,
+        std.sys.Env.Test,
+        std.tasks.PoolTasks,
+        Web.Live,
+        Person.Willing,
+    } {
+        let (listener, address) = nearby()?
+        defer std.sys.Net.close_quiet(move listener)
+        let nobody = Listener {}
+        scope {
+            let serving = fork { serve(listener, [http("200 OK", "x".repeat(200_000), 0)])? }
+            let much = provide { Stop.Never } {
+                try ask_web(http.ClientRequest.get(address), 100_000, mut nobody)
+            }
+            assert much is .Err(TooLarge)
+            let _ = std.tasks.Task.join(move serving)
+            // Nobody answers this one, as nobody takes it from the listener.
+            let stopped = provide { Stop.Soon } {
+                try ask_web(http.ClientRequest.get(address), 100_000, mut nobody)
+            }
+            assert stopped is .Ok(.None)
+        }
+    }
+}
+
+@timeout(ms: 30000)
+test "an answer is understood in any pieces, and also when it comes before the end of the request" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Test,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        std.sys.Dns.Live,
+        std.sys.Env.Test,
+        std.tasks.PoolTasks,
+        Web.Live,
+        Person.Willing,
+        Stop.Never,
+    } {
+        let (listener, address) = nearby()?
+        defer std.sys.Net.close_quiet(move listener)
+        let server = Server.new(address, "")?
+        let answer = http("200 OK", hello(), hello().len())
+        for size in [1u64, 7, 64] {
+            scope {
+                let serving = fork { serve_in_pieces(listener, answer, size)? }
+                assert say_hello(server) == (.Ok("Hello"), 0)
+                let _ = std.tasks.Task.join(move serving)
+            }
+        }
+        scope {
+            let no = http("413 Content Too Large", "{\"error\":{\"message\":\"too large\"}}", 0)
+            let serving = fork { refuse_early(listener, no)? }
+            let answered = try fetch(server, CHAT, "x".repeat(8_000_000), false)
+            assert answered is .Err(.Refused { status: 413, why }) && why == "too large"
+            let _ = std.tasks.Task.join(move serving)
+        }
     }
 }

@@ -11,8 +11,14 @@ blood build ichor.main -o ichor           # ./ichor is ignored by Git
   `ichor setup` or from `ICHOR_ENDPOINT` and `ICHOR_API_KEY`. `./ichor --help` needs neither.
 - The version stands in `package.blood` and `main.blood`, and `tools/` compares them when it packs a release. It publishes
   nothing.
-- Before you write something, look for it in `std` and then in Blood's packages (`blood guide packages`). In use are
-  `diff`, `fuzzy`, `git`, `html`, `image`, `jsonrpc`, `regex`, `semver`, `syntax`, `walk` and `yaml`.
+- Ichor is native Blood. For anything new, take the first of these that can do it:
+  1. `std`: search with `blood map --sig 'std.*WORD*'` and `blood guide std`.
+  2. A package of Blood: `blood pkg search WORD`, `blood guide packages`. In use are `ansi`, `diff`, `fuzzy`,
+     `git`, `html`, `http`, `image`, `jsonrpc`, `regex`, `semver`, `syntax`, `tar`, `tls`, `walk`, `yaml` and `zip`.
+  3. Blood that you write here.
+  4. Another program, and only with a comment that says why 1 to 3 cannot. These are left: the shell and the
+     sandbox of the system for commands, `git worktree add` (the `git` package only reads), and the program of
+     the system that has the clipboard.
 - What differs on Windows belongs into `system.blood`. Paths have forward slashes everywhere else.
 - What each file in `src/` is for stands in a table in `README.md`.
 - `exam/` is a package of its own: tasks for agents, and what runs them. `./exam check` in there takes no tokens.
@@ -26,7 +32,7 @@ blood build ichor.main -o ichor           # ./ichor is ignored by Git
   tests too. A new top-level name must not clash with one elsewhere.
 - `main` picks the layers, `talk` in `conversation.blood` loops over tasks, `Session.step` asks the model once and
   does its tool calls. A `Session` shares nothing with others.
-- The outside is behind services: `Model`, `Person`, `Stop`, `Outer` (servers for tools), `Helpers` (other agents), `Jobs` (commands in the
+- The outside is behind services: `Model`, `Person`, `Stop`, `Web` (requests), `Outer` (servers for tools, and pages), `Helpers` (other agents), `Jobs` (commands in the
   background), `Keys` (whether a key was pressed), and those of `std.sys`. Functions name what they use in `needs { … }` and how they fail in `fails { … }`.
 - A new tool: the enum, `ALL_TOOLS` and each `match` in `tool.blood`, `Session.use_tool`, `short_name` in
   `terminal.blood`.
@@ -44,7 +50,7 @@ blood build ichor.main -o ichor           # ./ichor is ignored by Git
   the text, and takes both away first. No question is asked while they are in the middle of a line (`let_finish`).
 - Every tool call gets an answer, also after a stop, or servers refuse the conversation from then on.
 - Text from a model, file, command or server passes `visible` before it is on the screen.
-- The key reaches curl by stdin, never as an argument, and is in no `ModelError`. Commands get
+- The key goes only into the header of a request to its server, and is in no `ModelError`. Commands get
   `clean_environment()`. `forget_key` takes it out of the environment of Ichor itself, so another Ichor that is
   started is told it on its input.
 - Keys are read only after `Stop.is_key_coming()`. When that says no, everything returns, so that the terminal is
@@ -52,8 +58,12 @@ blood build ichor.main -o ichor           # ./ichor is ignored by Git
 - In an editor (`ichor acp`) only messages of the protocol go to the output, all by `Post.write` or `Client.write`.
   What is no clear yes there is a no (`verdict_in`).
 - A page is fetched only from a server that got a yes. One that leads elsewhere is not followed.
-- HTTPS goes by way of `/usr/bin/curl` on purpose, as nobody has audited the TLS of Blood yet.
-- Files are written with `std.sys.write_text`, which leaves the old one or the new one. What several Ichors write
+- Requests go through `Web` (`web.blood`), one at a time, and nothing else opens a connection. While they wait,
+  `Stop` is looked at every tenth of a second. Only looking up the address of a server blocks, once for each. No task of its own is started for them: that is not allowed where
+  the terminal is held.
+- Nobody has audited the TLS of Blood yet. `docs/safety.md` says so, and has to until somebody has.
+- `ichor update` replaces the program only after the checksum was right and the new one has started.
+- Files are written with `std.sys.write_text`, or with `write_beside` at each step of a task. Both leave the old one or the new one. What several Ichors write
   is read again inside `alone_with` (`kept.blood`) just before.
 - An answer counts only when it is whole: `reply_in_stream` fails with `.Lost` otherwise, and it is asked for again.
 - Fields added to `Record` need a default, as `tasks` has, or sessions kept earlier are left out without a word.

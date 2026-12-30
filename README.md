@@ -62,7 +62,8 @@ After a release, `release packages FILE` writes what Homebrew and Winget need, f
 | File in `src/` | |
 |---|---|
 | `session.blood` | one agent at work, with a conversation, tools, rights and limits of its own |
-| `message.blood`, `model.blood` | the format of the messages, and the way to the server, by curl |
+| `message.blood`, `model.blood` | the format of the messages, and the way to the server |
+| `web.blood` | requests over the web, on connections that are kept |
 | `tool.blood` | the tools as the model sees them |
 | `files.blood`, `edit.blood`, `find.blood`, `shell.blood` | what the tools do |
 | `jobs.blood` | commands that go on in the background |

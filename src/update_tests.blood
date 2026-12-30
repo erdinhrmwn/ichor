@@ -23,3 +23,58 @@ test "a program of a package manager is left to that" {
     assert manager_of("D:/apps/Microsoft/WinGet/Packages/x/ichor.exe").is_some()
     assert manager_of("/home/a/.local/bin/ichor").is_none()
 }
+
+test "a download counts only when it is the one of the list" {
+    let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let name = "ichor-linux-arm64.tar.gz"
+    assert is_whole("abc", name, "$digest  other\n$digest  $name\n")
+    let another = digest.replace("ba", "bb")
+    for sums in ["", "\n", "$digest  other", "$digest", " $digest  $name", "$another  $name"] {
+        assert !is_whole("abc", name, sums)
+    }
+}
+
+test "each computer has its own download, or none" {
+    assert archive_for(.MacOs, .Aarch64)? == "ichor-macos-arm64.tar.gz"
+    assert archive_for(.Windows, .X86_64)?.ends_with(".zip")
+    assert (try archive_for(.MacOs, .X86_64)).is_err() && (try archive_for(.Windows, .Aarch64)).is_err()
+}
+
+priv fn packed_with(name: str, program: str) -> Vec<u8> fails { tar.Error } {
+    let out: Vec<u8> = []
+    let writer = tar.Writer.for_format(.Ustar, tar.Options.standard())
+    writer.write_entry(tar.Header.file("LICENSE", 1), "x", mut out)?
+    writer.write_entry(tar.Header.file(name, program.len()), program, mut out)?
+    tar.Writer.finish(move writer, mut out)?
+    std.compress.gzip.compress(out)
+}
+
+test "the program is taken out of the archive, and nothing else" {
+    let program = "x".repeat(100_000)
+    assert program_in(packed_with("ichor", program)?, "a.tar.gz")? == std.bytes.of_str(program)
+    let zipped = zip.Archive.new()
+    zipped.put("ichor.exe", program, .Deflated)?
+    assert program_in(zipped.to_bytes(), "a.zip")? == std.bytes.of_str(program)
+    let whole = packed_with("ichor", program)?
+    for other in [packed_with("bin/ichor", program)?, whole[0..whole.len() / 2].to_vec(), [], [1, 2, 3]] {
+        assert (try program_in(other, "a.tar.gz")).is_err() && (try program_in(other, "a.zip")).is_err()
+    }
+}
+
+test "a program that does not start leaves the old one where it is" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+        let place = std.r#test.TempDir.with_prefix("ichor-update")?
+        defer std.r#test.TempDir.close(move place) ?? ()
+        let folder = place.path().clone()
+        let target = "$folder/ichor"
+        std.sys.write_text(target, "old")?
+        for wrong in ["#!/bin/sh\necho ichor 1.2.4\n", "#!/bin/sh\nexit 1\n", "\u{1}\u{2}"] {
+            assert (try put_in_place(std.bytes.of_str(wrong), folder, "1.2.3")).is_err()
+            assert std.sys.Fs.read_text(target)? == "old"
+        }
+        let right = "#!/bin/sh\necho ichor 1.2.3\n"
+        put_in_place(std.bytes.of_str(right), folder, "1.2.3")?
+        assert std.sys.Fs.read_text(target)? == right && std.sys.Fs.list(folder)?.len() == 1
+    }
+}

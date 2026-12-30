@@ -28,7 +28,9 @@ Some answers last longer than once. `a` allows the same command until the sessio
 
 **Pages of the web.** An address can carry something out of your project, so look at it before you allow a server. Ichor sends no cookies and no passwords. What a page says is given to the model as data, but a page can still try to mislead it.
 
-**New versions.** Once a day Ichor asks GitHub which version is the newest, and sends nothing else. `/settings` turns that off.
+**New versions.** Once a day Ichor asks GitHub which version is the newest, and sends nothing else. `/settings` turns that off. `ichor update` compares the download with the checksum of the release, and sees that it starts, before it takes the place of the old one.
+
+**Connections.** Ichor speaks HTTPS itself, with the TLS 1.3 that comes with Blood. It checks certificates against those that your system trusts. But that code is young, and nobody has audited it yet. An error in it could let somebody on the way read your key and your code, or hand you a false update. When that is too much of a risk, use a server on your own computer, and update with the [installer](start.md), which uses `curl`.
 
 **Your key.** Ichor sends the key to your server and nowhere else. It never appears in the list of running programs, and is not in the environment of commands. Keep it where `ichor setup` puts it. A key that you set as `ICHOR_API_KEY` Ichor takes out of its own environment on macOS and Linux once it has read it, but every other program that you start from that shell has it too. On macOS a command can look it up there, also from the sandbox.
 

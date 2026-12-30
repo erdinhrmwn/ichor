@@ -18,14 +18,16 @@ test "the key only travels encrypted, or stays on this computer" {
     }
 }
 
-test "settings cannot give curl orders of their own" {
-    assert problem("https://a.example/v1\noutput = \"/tmp/x\"", "k") is .Some(.Wrong { .. })
-    assert problem("https://a.example/v1", "k\nproxy = evil") is .Some(.Wrong { .. })
+test "settings cannot change more of a request than they should" {
+    assert problem("https://a.example/v1\r\nHost: evil", "k") is .Some(.Wrong { .. })
+    assert problem("https://a.example/v1", "k\r\nHost: evil") is .Some(.Wrong { .. })
     let server = Server.new("https://a.example/v1/", "a\"b\\c")?
-    let orders = orders_for(server, CHAT, "{\"a\":\"line\\nbreak\"}")
-    assert orders.contains("url = \"https://a.example/v1/chat/completions\"")
-    assert orders.contains("header = \"Authorization: Bearer a\\\"b\\\\c\"")
-    assert orders.contains("data-raw = \"{\\\"a\\\":\\\"line\\\\nbreak\\\"}\"")
+    let request = request_to(server, CHAT, "{\"a\":\"line\\nbreak\"}")?
+    assert request.url == "https://a.example/v1/chat/completions" && request.method == .Post
+    assert request.headers.get("Authorization") == .Some("Bearer a\"b\\c")
+    assert request.body is .Json { data } && data == "{\"a\":\"line\\nbreak\"}"
+    let question = request_to(Server.new("http://localhost:1", "")?, MODELS, "")?
+    assert question.method == .Get && !question.headers.contains("Authorization")
 }
 
 test "a request says which tools there are" {
@@ -60,12 +62,7 @@ test "answers of servers are read, with what they leave out or add" {
     assert plain.message.calls().is_empty() && plain.message.words() == "Hi"
 }
 
-test "a server that says no is quoted" {
-    let refused = (try body_in("{\"error\":{\"message\":\"no such model\"}}\n404")).err()
-    assert refused == .Some(.Refused { status: 404, why: "no such model" })
-    let busy = (try body_in("<html>busy</html>\n503")).err()
-    assert busy == .Some(.Refused { status: 503, why: "<html>busy</html>" })
-    assert body_in("hello\n200")? == "hello"
+test "what is no answer is not taken for one" {
     assert (try reply_in("hello")).err() is .Some(.Garbled(_))
 }
 

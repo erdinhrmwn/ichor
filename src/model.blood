@@ -20,7 +20,7 @@ pub struct Offer {
 /// Why there is no answer. None of these has the key in it.
 @derive(Eq, Show)
 pub enum ModelError {
-    /// The server could not be reached, in the words of curl.
+    /// The server could not be reached, and trying again would not help.
     Unreachable(str)
     /// The connection was lost, or the server got into trouble. A little later it may go well.
     Lost(str)
@@ -30,6 +30,17 @@ pub enum ModelError {
     Garbled(str)
     /// The person did not want to wait for it.
     Stopped
+}
+
+/// The same without the key, which some servers repeat in what they say about it.
+pub fn ModelError.without(problem: ModelError, key: str) -> ModelError {
+    match problem {
+        .Unreachable(why) => .Unreachable(without_secret(why, key))
+        .Lost(why) => .Lost(without_secret(why, key))
+        .Refused { status, why } => .Refused { status, why: without_secret(why, key) }
+        .Garbled(why) => .Garbled(without_secret(why, key))
+        .Stopped => .Stopped
+    }
 }
 
 /// For a person.
@@ -61,10 +72,6 @@ pub enum SettingError { Missing(str), Wrong { name: str, why: str } }
 /// The routes that all these servers share.
 priv const CHAT: str = "/chat/completions"
 priv const MODELS: str = "/models"
-/// A server said more than anybody wants to keep.
-@derive(Copy)
-priv struct TooLarge {}
-
 /// No answer of a server is longer.
 priv const LARGEST_ANSWER: u64 = 100_000_000
 /// Seconds that an answer may take. Large ones take minutes.
@@ -72,11 +79,6 @@ priv const PATIENCE: u64 = 600
 /// Seconds to wait before a server is asked again that was busy or out of reach. Together a little more than
 /// a minute, as many servers count what they allow by the minute.
 priv const WAITS: [u64; 4] = [2, 5, 15, 40]
-/// How curl ends when the network fails and not the request: names that are not found, connections that are
-/// refused, broken off or silent, and answers that are not whole.
-priv const LOST: [u8; 13] = [5, 6, 7, 16, 18, 28, 35, 52, 55, 56, 92, 95, 96]
-/// What it says when an answer took longer than it may. Asking again would take as long.
-priv const TOO_SLOW: str = "Operation timed out"
 /// Of an answer that is no JSON, this much is shown.
 priv const GLIMPSE: u64 = 300
 
@@ -113,14 +115,27 @@ priv fn without_slash(url: str) -> str {
     url[0..end].clone()
 }
 
-/// Asks a server over HTTPS, by way of curl. Blood has TLS of its own, but nobody has audited it yet.
-pub layer Model.Live(move server: Server): Model needs { std.sys.Process, std.sys.Clock, Person, Stop } {
-    fn complete(request: Request) -> Reply fails { ModelError } { completed(server, request)? }
-    fn offers() -> Vec<Offer> fails { ModelError } { offers_in(fetch(server, MODELS, "", false)?)? }
+/// Asks a server over HTTPS. The TLS comes with Blood, and nobody has audited it yet: see `docs/safety.md`.
+pub layer Model.Live(move server: Server): Model
+    needs { Web, std.sys.Clock, Person, Stop }
+{
+    fn complete(request: Request) -> Reply fails { ModelError } {
+        completed(server, request) catch { problem => fail problem.without(server.key) }
+    }
+    fn offers() -> Vec<Offer> fails { ModelError } {
+        offered(server) catch { problem => fail problem.without(server.key) }
+    }
+}
+
+priv fn offered(server: Server) -> Vec<Offer>
+    needs { Web, std.sys.Clock, Person, Stop }
+    fails { ModelError }
+{
+    offers_in(fetch(server, MODELS, "", false)?)?
 }
 
 priv fn completed(server: Server, request: Request) -> Reply
-    needs { std.sys.Process, std.sys.Clock, Person, Stop }
+    needs { Web, std.sys.Clock, Person, Stop }
     fails { ModelError }
 {
     let first = try fetch(server, CHAT, body_of(request, true), request.is_told)
@@ -259,34 +274,18 @@ priv fn is_nothing(message: Message) -> bool {
     message.role == .Assistant && message.words().is_empty() && message.calls().is_empty()
 }
 
-/// What curl is told. It comes through a pipe, as everybody on this computer can read the arguments of a
-/// program. Without a body it only asks.
-priv fn orders_for(server: Server, route: str, body: str) -> str {
-    let lines: Vec<str> = [
-        "url = ${quoted("${server.base}$route")}"
-        "write-out = \"\\n%{http_code}\""
-        "connect-timeout = 20"
-        "max-time = $PATIENCE"
-        // A connection that died without a word, such as after a change of networks, is found out about.
-        "keepalive-time = 15"
-        "no-buffer"
-        "silent"
-        "show-error"
-    ]
-    if !body.is_empty() {
-        lines.push("header = \"Content-Type: application/json\"")
-        lines.push("data-raw = ${quoted(body)}")
-    }
-    if !server.key.is_empty() { lines.push("header = ${quoted("Authorization: Bearer ${server.key}")}") }
-    std.text.join(lines, "\n")
+/// What goes to the server. Without a body it only asks.
+priv fn request_to(server: Server, route: str, body: str) -> http.ClientRequest fails { http.InvalidHeader } {
+    let url = "${server.base}$route"
+    let request = http.ClientRequest.get(url)
+    if !body.is_empty() { request = http.ClientRequest.post(url).with_json_body(body) }
+    request = request.with_timeout(within(PATIENCE)).with_header("User-Agent", "ichor/$VERSION")?
+    if server.key.is_empty() { request } else { request.with_bearer(server.key)? }
 }
-
-/// In quotes, as curl reads its settings.
-priv fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
 
 /// What a server answers on one of its routes. The person sees that it takes time.
 priv fn fetch(server: Server, route: str, body: str, is_told: bool) -> str
-    needs { std.sys.Process, std.sys.Clock, Person, Stop }
+    needs { Web, std.sys.Clock, Person, Stop }
     fails { ModelError }
 {
     let answered = try fetch_patiently(server, route, body, is_told)
@@ -296,7 +295,7 @@ priv fn fetch(server: Server, route: str, body: str, is_told: bool) -> str
 
 /// Asks again when the server is busy or the connection was lost.
 priv fn fetch_patiently(server: Server, route: str, body: str, is_told: bool) -> str
-    needs { std.sys.Process, std.sys.Clock, Person, Stop }
+    needs { Web, std.sys.Clock, Person, Stop }
     fails { ModelError }
 {
     let asking: Work = if route == MODELS { .AskingForModels } else { .SummingUp }
@@ -355,91 +354,36 @@ priv fn is_busy(problem: ModelError) -> bool {
 }
 
 priv fn fetch_once(server: Server, route: str, body: str, is_told: bool) -> str
-    needs { std.sys.Process, Person, Stop }
+    needs { Web, Person, Stop }
     fails { ModelError }
 {
-    let command = std.sys.command(curl())
-    // Without the settings of the person, which could send the key elsewhere.
-    for word in ["--disable", "--config", "-"] { std.sys.arg(mut command, word) }
-    command.stderr = .Capture
-    let talked = talk_to(command, orders_for(server, route, body), is_told, LARGEST_ANSWER) catch {
-        std.sys.IoError { kind, .. } => fail .Unreachable("curl did not run: $kind")
-        TooLarge { .. } => fail .Garbled("it is far too long")
+    let request = request_to(server, route, body) catch {
+        _ => fail .Unreachable("the key has a character that no key has")
     }
-    let .Some((answer, end)) = talked else { fail .Stopped }
-    if !(end.status is .Code(0)) {
-        // Some servers hang up without a goodbye. Nothing is missing when the answer was whole by then.
-        let got = body_in(answer) ?? ""
-        if is_stream(got) && (try reply_in_stream(got)).is_ok() { return got }
-        fail failure_of(end.status, end.stderr.trim())
+    let listener = Listener { is_told }
+    let answered = try ask_web(request, LARGEST_ANSWER, mut listener)
+    listener.speech.stop()
+    let .Ok(heard) = answered else { fail .Garbled("it is far too long") }
+    let .Some(answer) = heard else { fail .Stopped }
+    if answer.status == 0 { fail failure_of(answer.trouble ?? Trouble { why: "there is no answer" }) }
+    let text = answer.text()
+    if answer.status < 200 || answer.status > 299 {
+        fail .Refused { status: answer.status, why: problem_in(text) }
     }
-    let got = body_in(answer)?
-    // Read here already, so that an answer that broke off is asked for again.
-    if is_stream(got) {
-        let _ = reply_in_stream(got)?
+    // Read here already, so that an answer that broke off is asked for again. Some servers hang up without a
+    // goodbye: nothing is missing when the answer was whole by then.
+    let whole: Option<ModelError> = .None
+    if is_stream(text) { whole = (try reply_in_stream(text)).err() }
+    if answer.trouble is .Some(trouble) {
+        if whole.is_some() || !is_stream(text) { fail failure_of(trouble) }
     }
-    got
+    if whole is .Some(problem) { fail problem.clone() }
+    text
 }
 
-/// Whether trying again may help, by the way in which curl ended.
-priv fn failure_of(status: std.sys.Exit, why: str) -> ModelError {
-    let code = if status is .Code(number) { number } else { 0 }
-    let is_lost = LOST.any({ known => known == code }) && !why.contains(TOO_SLOW)
-    if is_lost { .Lost(why.clone()) } else { .Unreachable(why.clone()) }
-}
-
-/// Runs a program, and may tell the person what it writes while it still does. Nothing comes back when they
-/// stop it.
-priv fn talk_to(command: std.sys.Command, input: str, is_told: bool, most: u64)
-    -> Option<(str, std.sys.Output)>
-    needs { std.sys.Process, Person, Stop }
-    fails { std.sys.IoError, TooLarge }
-{
-    let child = std.sys.spawn_stdin(command)?
-    // When it ended before it had read everything, it says why itself.
-    child.write_all(input) ?? ()
-    child.close_stdin()
-
-    let all = std.bytes.Bytes.new()
-    let speech = Speech {}
-    let start: u64 = 0
-    let is_open = true
-    while is_open && !Stop.is_asked() {
-        Person.tell(.Passes)
-        let count = child.read_within(mut all, GLANCE) catch {
-            std.sys.IoError { kind: .TimedOut, .. } => continue
-            std.sys.IoError { .. } => 0
-        }
-        is_open = count > 0
-        if all.len() > most {
-            // It may have been small before it was unpacked.
-            std.sys.PipeChild.abort(move child)
-            fail TooLarge {}
-        }
-        let end = std.bytes.find_byte(all.view_of(), start, all.len(), '\n')
-        while end < all.len() {
-            if is_told { speech.hear(std.text.from_utf8_lossy(all.view_of()[start..end])) }
-            start = end + 1
-            end = std.bytes.find_byte(all.view_of(), start, all.len(), '\n')
-        }
-    }
-    speech.stop()
-    if is_open {
-        std.sys.PipeChild.abort(move child)
-        return .None
-    }
-    let end = std.sys.PipeChild.close(move child)?
-    .Some((std.text.from_utf8_lossy(all.view_of()), end))
-}
-
-/// Takes apart what curl wrote: the answer of the server, and its status on the last line.
-priv fn body_in(text: str) -> str fails { ModelError } {
-    let end = text.len()
-    while end > 0 && text.byte(end - 1) != '\n' { end -= 1 }
-    let status = std.num.parse_u64(text[end..]) ?? 0
-    let body = text[0..std.num.max(end, 1) - 1].clone()
-    if status < 200 || status > 299 { fail .Refused { status, why: problem_in(body) } }
-    body
+/// Whether trying again may help, by what went wrong.
+priv fn failure_of(trouble: Trouble) -> ModelError {
+    if trouble.may_pass { .Lost(trouble.why.clone()) } else { .Unreachable(trouble.why.clone()) }
 }
 
 priv fn reply_in(body: str) -> Reply fails { ModelError } {
@@ -505,7 +449,7 @@ priv fn problem_in(body: str) -> str {
     glimpse
 }
 
-/// Without line breaks and other characters that mean something to curl.
+/// Without line breaks and other characters that have no place in an address or a header.
 priv fn is_plain(text: str) -> bool {
     for i in 0..text.len() {
         if text.byte(i) < 32 || text.byte(i) == 127 { return false }

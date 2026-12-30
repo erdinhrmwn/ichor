@@ -137,7 +137,10 @@ priv fn Draft.place_of(d: Draft, number: Option<u64>, id: str, is_named: bool) -
 
 /// What the assistant is saying right now.
 @derive(Copy)
-pub struct Speech { is_on: bool = false, is_calling: bool = false }
+pub struct Speech {
+    is_on: bool = false
+    is_calling: bool = false
+}
 
 /// Tells the words in a line of a stream. What cannot be read is left for `reply_in`, which says why.
 pub fn Speech.hear(mut s: Speech, line: str) needs { Person } {

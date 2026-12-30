@@ -14,12 +14,15 @@ priv const ONLY_MINE: u32 = 384
 /// there is nothing to work with, which was told. Another Ichor may have told the key that it was given.
 priv fn server_to_use(theme: Theme, may_ask: bool, told: str) -> Option<Server>
     needs {
+        std.sys.Dns,
+        std.sys.Net,
+        std.sys.Random,
+        std.sys.TlsRoots,
         std.sys.Poll,
         std.sys.Fs,
         std.sys.Env,
         std.sys.Stdio,
         std.sys.Tty,
-        std.sys.Process,
         std.sys.Signals,
         std.sys.Clock,
     }
@@ -49,12 +52,15 @@ priv fn server_to_use(theme: Theme, may_ask: bool, told: str) -> Option<Server>
 /// Asks for the server and its key, tries them, and keeps them.
 priv fn set_up(theme: Theme) -> Option<Server>
     needs {
+        std.sys.Dns,
+        std.sys.Net,
+        std.sys.Random,
+        std.sys.TlsRoots,
         std.sys.Poll,
         std.sys.Fs,
         std.sys.Env,
         std.sys.Stdio,
         std.sys.Tty,
-        std.sys.Process,
         std.sys.Signals,
         std.sys.Clock,
     }
@@ -75,12 +81,16 @@ priv fn set_up(theme: Theme) -> Option<Server>
 
 priv fn ask_and_keep(theme: Theme) -> Option<Server>
     needs {
+        std.sys.Dns,
+        std.sys.Net,
+        std.sys.Random,
+        std.sys.TlsRoots,
+        std.sys.Poll,
         Stop,
         std.sys.Fs,
         std.sys.Env,
         std.sys.Stdio,
         std.sys.Tty,
-        std.sys.Process,
         std.sys.Clock,
     }
 {
@@ -165,17 +175,26 @@ priv fn why_wrong(problem: SettingError) -> str {
 /// How many models the server has, which it only tells when the key is right.
 priv fn models_of(theme: Theme, server: Server) -> u64
     needs {
+        std.sys.TlsRoots,
+        std.sys.Random,
+        std.sys.Poll,
+        std.sys.Dns,
+        std.sys.Net,
         Stop,
         std.sys.Fs,
         std.sys.Env,
         std.sys.Stdio,
         std.sys.Tty,
-        std.sys.Process,
         std.sys.Clock,
     }
     fails { ModelError }
 {
-    provide { Keys.Nobody, Person.AtTerminal(theme.clone(), "/"), Model.Live(server.clone()) } {
+    provide {
+        Keys.Nobody,
+        Person.AtTerminal(theme.clone(), "/"),
+        Web.Live,
+        Model.Live(server.clone()),
+    } {
         Model.offers()?.len()
     }
 }
@@ -292,14 +311,23 @@ priv fn is_ours(line: str) -> bool {
 
 /// Writes a file that nobody else can read, not even for a moment: it is made that way beside the old one.
 priv fn write_only_mine(file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let new = "$file.new"
+    write_beside(file, "$file.new", text)?
+}
+
+/// The same, with a name for the new one. What is written is on the disk before it takes the old one's place,
+/// so a power cut leaves one of them whole. `write_text` waits for more than that, which takes longer than
+/// all the rest of a step.
+priv fn write_beside(file: str, new: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.remove(new) ?? ()
     let made = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(new), .CreateNew, ONLY_MINE)?
     let written = try std.sys.Fs.write_all(made, std.bytes.of_str(text))
+    let synced = try std.sys.Fs.sync(made, .Ordered)
     std.sys.Fs.close(move made)?
-    if written is .Err(problem) {
-        std.sys.Fs.remove(new) ?? ()
-        fail problem.clone()
+    for done in [written, synced] {
+        if done is .Err(problem) {
+            std.sys.Fs.remove(new) ?? ()
+            fail problem.clone()
+        }
     }
     std.sys.Fs.rename(new, file)?
 }

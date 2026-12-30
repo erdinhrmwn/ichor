@@ -43,6 +43,8 @@ pub struct OuterTool {
 pub service Outer {
     fn start(plan: ServerPlan, folder: str) -> Vec<OuterTool> fails { ToolError }
     fn call(server: str, tool: str, arguments: str) -> str fails { ToolError }
+    /// A page of the web, from a server that got a yes.
+    fn read_page(url: str) -> Page fails { ToolError }
 }
 
 @derive(std.Json)
@@ -133,7 +135,7 @@ priv linear struct Held { servers: Vec<OuterServer>, far: Vec<FarServer> }
 
 /// Keeps the servers running until the end. They are not in the sandbox: the person has chosen them.
 pub layer Outer.Live: Outer
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
+    needs { Web, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Stop, Person }
 {
     let held: std.sync.Mutex<Held> = no_servers()
     defer end_servers(move held)
@@ -165,13 +167,17 @@ pub layer Outer.Live: Outer
             fail ToolError { why: "the server $server does not run" }
         }
     }
+    fn read_page(url: str) -> Page fails { ToolError } { fetch_page(url)? }
 }
 
-/// No servers at all, for agents that only look around.
+/// Nothing outside at all, for agents that only look around.
 pub layer Outer.Nobody: Outer {
     fn start(_plan: ServerPlan, _folder: str) -> Vec<OuterTool> { [] }
     fn call(server: str, _tool: str, _arguments: str) -> str fails { ToolError } {
         fail ToolError { why: "the server $server does not run" }
+    }
+    fn read_page(_url: str) -> Page fails { ToolError } {
+        fail ToolError { why: "there is no way to the web" }
     }
 }
 
@@ -179,7 +185,7 @@ priv fn no_servers() -> std.sync.Mutex<Held> {
     std.sync.Mutex.new(Held { servers: Vec.new_linear<OuterServer>(), far: [] })
 }
 
-priv fn end_servers(move held: std.sync.Mutex<Held>) needs { std.sys.Process } {
+priv fn end_servers(move held: std.sync.Mutex<Held>) needs { Web, std.sys.Process } {
     let Held { servers, far } = std.sync.Mutex.into_inner(move held)
     // Those on this computer first, as nobody waits long for a program that ends.
     servers.drain_with { move server => end_server(move server) }

@@ -9,8 +9,7 @@ test "servers with an address are found, and nothing of them is hidden" {
         std.sys.Env.Test.set("FAR_TOKEN", "t")
         std.sys.Env.Test.set("ICHOR_API_KEY", "mine")
         let server = far_server(plans[0])?
-        assert server.headers == ["Authorization: Bearer t"]
-        assert server.orders(9).contains("header = \"Authorization: Bearer t\"")
+        assert server.request(.Post, 9)?.headers.get("Authorization") == .Some("Bearer t")
         // The key for the server of models goes nowhere else.
         assert filled_in(r"x${ICHOR_API_KEY}") == "x"
 
@@ -35,42 +34,62 @@ test "keys do not travel in the open" {
     }
 }
 
-/// A word before the answer, a comment, a message about something else, and an answer in two lines.
-priv const STREAM_PARTS: [str; 6] = [
-    "HTTP/1.1 100 Continue\r\n\r\nHTTP/2 200\r\ncontent-type: text/event-stream\r\n"
-    "Mcp-Session-Id: s1\r\n\r\n: hi\n\nevent: message\n"
-    "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n"
-    "data: {\"jsonrpc\":\"2.0\",\"id\":1,\n"
-    "data: \"result\":{\"a\":1}}\r\n"
-    "\r\n"
+/// A comment, a message about something else, and an answer in two lines.
+priv const EVENTS: [str; 9] = [
+    ": hi", "", "event: message", "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}", ""
+    "data: {\"jsonrpc\":\"2.0\",\"id\":1,", "data: \"result\":{\"a\":1}}\r", "\r", "data: more"
 ]
 
-test "an answer is found in a stream, however it is cut" {
-    let id = jsonrpc.Id.int(1)
-    let bytes = std.bytes.of_str(std.text.join(STREAM_PARTS.to_vec(), ""))
-    for cut in 0..bytes.len() {
-        let hearing = Hearing {}
-        let early = hearing.hear(bytes[0..cut], id)?
-        assert early.is_none()
-        let .Some(answer) = hearing.hear(bytes, id)? else { assert false }
-        assert answer.encode() == "{\"a\":1}"
-        let .Some(head) = hearing.head else { assert false }
-        assert head.session == "s1" && head.status == 200
+/// The answer to a request, and with which line it came.
+priv fn found_in(lines: [str], number: i64) -> Option<(str, u64)> {
+    let hearing = Hearing { id: .Some(jsonrpc.Id.int(number)) }
+    for i in 0..lines.len() {
+        hearing.hear(lines[i])
+        if hearing.answer is .Some(answer) { return .Some((answer.encode(), i)) }
     }
-    let other = Hearing {}
-    assert other.hear(bytes, jsonrpc.Id.int(2))?.is_none()
+    .None
+}
+
+test "an answer is found in a stream" {
+    assert found_in(EVENTS, 1) == .Some(("{\"a\":1}", 7))
+    assert found_in(EVENTS, 2).is_none()
+}
+
+@timeout(ms: 30000)
+test "a server is asked over the web, and the stream may stay open" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        std.sys.Dns.Live,
+        std.sys.Env.Test,
+        std.tasks.PoolTasks,
+        Web.Live,
+        Person.Willing,
+        Stop.Never,
+    } {
+        let events = std.text.join(EVENTS.to_vec(), "\n")
+        let about = "Content-Type: text/event-stream\r\nMcp-Session-Id: s1\r\nContent-Length: 9999"
+        let gone = "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\ngone"
+        let (listener, address) = nearby()?
+        defer std.sys.Net.close_quiet(move listener)
+        let server = FarServer { name: "a", address, headers: [] }
+        scope {
+            let whole = "HTTP/1.1 200 OK\r\n$about\r\n\r\n$events"
+            let serving = fork { serve(listener, [whole.clone(), gone.clone()])? }
+            let answer = try server.ask("x", "{}", 9)
+            assert answer is .Ok(found) && found.encode() == "{\"a\":1}" && server.session == "s1"
+            // It has forgotten the session.
+            let refused = (try server.ask("x", "{}", 9)).err()
+            assert refused is .Some(ToolError { why }) && why == "status 404: gone"
+            assert server.session.is_empty()
+            let _ = std.tasks.Task.join(move serving)
+        }
+    }
 }
 
 test "a refusal says what to do" {
-    let raw = "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n\r\ngone"
-    let .Some((head, start)) = head_in(raw) else { assert false }
-    assert head.status == 404 && !head.is_stream && raw[start..] == "gone"
-    assert head_in("HTTP/1.1 200 OK\r\nA: b\r\n").is_none() && head_in("").is_none()
-    assert head_in("x\r\n\r\n") is .Some((odd, _)) && odd.status == 0
     assert refusal_of(401, "").contains("headers") && refusal_of(500, "oh") == "status 500: oh"
-}
-
-test "an answer without a first line is none" {
-    let _ = head_in("HTTP/1.1 101 X\r\n\r\n\r\n\r\n")
-    assert head_in("\r\n\r\n") is .Some((head, _)) && head.status == 0
 }

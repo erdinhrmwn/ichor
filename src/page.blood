@@ -1,4 +1,4 @@
-/// Pages of the web: fetched by curl after a yes for their server, and turned into text that a model can read
+/// Pages of the web: fetched after a yes for their server, and turned into text that a model can read
 /// with few tokens.
 namespace ichor
 
@@ -24,7 +24,7 @@ pub struct Address {
     path: str
 }
 
-/// Takes only what curl reads as one plain address. A name before an @ would hide the real server.
+/// Takes only one plain address. A name before an @ would hide the real server.
 priv fn address_in(url: str) -> Address fails { ToolError } {
     let is_safe = url.starts_with("https://")
     if !is_safe && !url.starts_with("http://") {
@@ -54,9 +54,23 @@ priv fn address_in(url: str) -> Address fails { ToolError } {
 
 pub fn Address.whole(a: Address) -> str { "${a.scheme}://${a.host}${a.path}" }
 
+/// With %20 and the like for what has no place in an address. Browsers do the same.
+priv fn escaped(link: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..link.len() {
+        let byte = link.byte(i)
+        if byte > 32 && byte < 127 {
+            out.push_byte(byte)
+        } else {
+            out.push_str("%${std.enc.hex_str_in([byte], .Upper)}")
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
 /// Where a link on a page leads, or nothing when it is no other page.
 priv fn target_of(from: Address, link: str) -> Option<str> {
-    let plain = link.trim().split("#")[0].clone()
+    let plain = escaped(link.trim().split("#")[0])
     if plain.is_empty() { return .None }
     if plain.starts_with("https://") || plain.starts_with("http://") { return .Some(plain) }
     if plain.starts_with("//") { return .Some("${from.scheme}:$plain") }
@@ -84,7 +98,7 @@ priv fn without_www(host: str) -> str {
 }
 
 /// Fetches a page. One that leads to another server is not followed: that one needs a yes of its own.
-priv fn fetch_page(url: str) -> Page needs { std.sys.Process, Person, Stop } fails { ToolError } {
+priv fn fetch_page(url: str) -> Page needs { Web, Person, Stop } fails { ToolError } {
     let address = address_in(url)?
     for _ in 0..MOST_HOPS {
         let got = get_page(address)?
@@ -118,46 +132,40 @@ priv fn is_text_kind(kind: str) -> bool {
 /// What a server answered.
 priv struct Got { status: u64, kind: str, leads_to: str, body: str }
 
-priv fn get_page(address: Address) -> Got needs { std.sys.Process, Person, Stop } fails { ToolError } {
-    let orders: Vec<str> = [
-        "url = ${quoted(address.whole())}"
-        "write-out = \"\\n%{http_code}\\t%{content_type}\\t%{redirect_url}\""
-        "header = \"Accept: text/markdown, text/html;q=0.9, text/plain;q=0.8, */*;q=0.5\""
-        "user-agent = \"ichor/$VERSION\""
-        "proto = \"=http,https\""
-        "connect-timeout = 15"
-        "max-time = $PAGE_PATIENCE"
-        "max-filesize = $LARGEST_PAGE"
-        "compressed"
-        "globoff"
-        "silent"
-        "show-error"
-    ]
-    let command = std.sys.command(curl())
-    // Without the settings of the person, which can hold keys for some servers.
-    for word in ["--disable", "--config", "-"] { std.sys.arg(mut command, word) }
-    command.stderr = .Capture
-    let talked = talk_to(command, std.text.join(orders, "\n"), false, 2 * LARGEST_PAGE) catch {
-        std.sys.IoError { kind, .. } => fail ToolError { why: "curl did not run: $kind" }
-        TooLarge { .. } => fail ToolError { why: "the page is too large" }
+priv fn get_page(address: Address) -> Got
+    needs { Web, Person, Stop }
+    fails { ToolError }
+{
+    let options = http.RequestOptions {
+        headers: [
+            ("Accept", LIKED_KINDS), ("Accept-Encoding", PACKED), ("User-Agent", "ichor/$VERSION")
+        ]
+        timeout: .Some(within(PAGE_PATIENCE))
     }
-    let .Some((answer, end)) = talked else { fail ToolError { why: "the person stopped it" } }
-    if !(end.status is .Code(0)) { fail ToolError { why: start_of(end.stderr.trim(), GLIMPSE) } }
-    got_in(answer)
+    let request = http.ClientRequest.get(address.whole()).with_options(options) catch {
+        _ => fail ToolError { why: "the page cannot be asked for" }
+    }
+    let listener = Listener {}
+    let .Ok(answered) = try ask_web(request, LARGEST_PAGE, mut listener) else {
+        fail ToolError { why: "the page is too large" }
+    }
+    let .Some(heard) = answered else { fail ToolError { why: "the person stopped it" } }
+    if heard.trouble is .Some(trouble) { fail ToolError { why: start_of(trouble.why, GLIMPSE) } }
+    got_in(heard, address)
 }
 
-/// Takes apart what curl wrote: the answer, and on the last line what is known of it.
-priv fn got_in(answer: str) -> Got {
-    let end = answer.len()
-    while end > 0 && answer.byte(end - 1) != '\n' { end -= 1 }
-    let facts = "${answer[end..]}\t\t".split("\t")
+/// What counts of an answer.
+priv fn got_in(heard: Heard, from: Address) -> Got {
+    let place = heard.headers.get("Location") ?? ""
     Got {
-        status: std.num.parse_u64(facts[0].trim()) ?? 0
-        kind: std.text.lower(facts[1].trim())
-        leads_to: facts[2].trim()
-        body: answer[0..std.num.max(end, 1) - 1].clone()
+        status: heard.status
+        kind: std.text.lower((heard.headers.get("Content-Type") ?? "").trim())
+        leads_to: target_of(from, place) ?? ""
+        body: heard.text()
     }
 }
+
+priv const LIKED_KINDS: str = "text/markdown, text/html;q=0.9, text/plain;q=0.8, */*;q=0.5"
 
 /// A part of a page, as with a long file.
 priv fn part_of_page(page: Page, from_line: u64) -> str fails { ToolError } {

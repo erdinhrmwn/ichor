@@ -1,5 +1,5 @@
-/// Servers of tools that are reached by a web address. Each message is a request that curl makes, and is
-/// answered with one message or with a stream of them.
+/// Servers of tools that are reached by a web address. Each message is a request of its own, and is answered
+/// with one message or with a stream of them.
 namespace ichor
 
 /// Seconds for saying goodbye, as somebody waits for the program to end.
@@ -10,7 +10,7 @@ pub struct FarServer {
     name: str
     address: str
     /// Headers of the person, such as the one with a key.
-    headers: Vec<str>
+    headers: Vec<(str, str)>
     /// What the server calls this session, if it wants to know it again.
     session: str = ""
     /// The version of the protocol that both speak.
@@ -18,16 +18,14 @@ pub struct FarServer {
     calls: u64 = 0
 }
 
-/// What stands before an answer of the web.
-pub struct Head { status: u64, session: str, is_stream: bool }
-
-/// An answer while it comes in.
+/// The events of a stream, and what is looked for in them.
 pub struct Hearing {
-    head: Option<Head> = .None
-    /// Up to here it has been read.
-    at: u64 = 0
+    /// The request that is to be answered.
+    id: Option<jsonrpc.Id> = .None
     /// The event that has not come to its end.
     event: str = ""
+    answer: Option<std.json.Value> = .None
+    trouble: Option<str> = .None
 }
 
 priv fn far_server(plan: ServerPlan) -> FarServer needs { std.sys.Env } fails { ToolError } {
@@ -35,11 +33,13 @@ priv fn far_server(plan: ServerPlan) -> FarServer needs { std.sys.Env } fails { 
     if address.scheme != "https" && !is_this_computer(address.host) {
         fail ToolError { why: "its address has to begin with https://" }
     }
-    let headers: Vec<str> = []
+    let headers: Vec<(str, str)> = []
     for (name, value) in plan.headers {
-        let line = "$name: ${filled_in(value)}"
-        if !is_one_line(line) { fail ToolError { why: "the header $name has more than one line" } }
-        headers.push(line)
+        let whole = filled_in(value)
+        if !http.is_valid_request_header(name, whole) {
+            fail ToolError { why: "the header ${visible(name)} has a character that does not belong there" }
+        }
+        headers.push((name.clone(), whole))
     }
     FarServer { name: plan.name.clone(), address: address.whole(), headers }
 }
@@ -59,7 +59,7 @@ priv fn is_one_line(text: str) -> bool {
 
 /// Says hello, and asks what there is.
 pub fn FarServer.meet(mut s: FarServer) -> Vec<OuterTool>
-    needs { std.sys.Process, Stop, Person }
+    needs { Web, Stop, Person }
     fails { ToolError }
 {
     s.say_hello()?
@@ -73,7 +73,7 @@ pub fn FarServer.meet(mut s: FarServer) -> Vec<OuterTool>
     out
 }
 
-pub fn FarServer.say_hello(mut s: FarServer) needs { std.sys.Process, Stop, Person } fails { ToolError } {
+pub fn FarServer.say_hello(mut s: FarServer) needs { Web, Stop, Person } fails { ToolError } {
     s.session = ""
     s.version = ""
     let answer = s.ask("initialize", first_words(), START_PATIENCE)?
@@ -86,7 +86,7 @@ pub fn FarServer.say_hello(mut s: FarServer) needs { std.sys.Process, Stop, Pers
 
 /// Uses a tool. A server may have forgotten the session meanwhile, and is greeted again then.
 pub fn FarServer.use_tool(mut s: FarServer, tool: str, arguments: str) -> str
-    needs { std.sys.Process, Stop, Person }
+    needs { Web, Stop, Person }
     fails { ToolError }
 {
     let params = params_of_call(tool, arguments)?
@@ -99,7 +99,7 @@ pub fn FarServer.use_tool(mut s: FarServer, tool: str, arguments: str) -> str
 }
 
 pub fn FarServer.ask(mut s: FarServer, method: str, params: str, seconds: u64) -> std.json.Value
-    needs { std.sys.Process, Stop, Person }
+    needs { Web, Stop, Person }
     fails { ToolError }
 {
     s.calls += 1
@@ -111,115 +111,88 @@ pub fn FarServer.ask(mut s: FarServer, method: str, params: str, seconds: u64) -
     answer
 }
 
-/// Sends a message, and waits for the answer to exactly that if there is to be one.
+/// Sends a message, and waits for the answer to exactly that if there is to be one. No key of the person is
+/// in what it says when that fails: the model reads it.
 pub fn FarServer.send(mut s: FarServer, message: std.bytes.Bytes, id: Option<jsonrpc.Id>, seconds: u64)
     -> Option<std.json.Value>
-    needs { std.sys.Process, Stop, Person }
+    needs { Web, Stop, Person }
     fails { ToolError }
 {
-    let orders = s.orders(seconds)
-    orders.push("header = \"Content-Type: application/json\"")
-    orders.push("header = \"Accept: application/json, text/event-stream\"")
-    // Without this curl waits for a word of the server before it sends something long.
-    orders.push("header = \"Expect:\"")
-    orders.push("data-raw = ${quoted(std.text.from_utf8_lossy(message.view_of()))}")
-    let child = std.sys.spawn_stdin(curl_by_orders()) catch {
-        std.sys.IoError { kind, .. } => fail ToolError { why: "curl did not run: $kind" }
+    s.exchange(message, id, seconds) catch {
+        ToolError { why } => {
+            let clean = why
+            for (_, value) in s.headers { clean = without_secret(clean, value) }
+            fail ToolError { why: clean }
+        }
     }
-    child.write_all(std.text.join(orders, "\n")) ?? ()
-    child.close_stdin()
+}
 
-    let all = std.bytes.Bytes.new()
-    let hearing = Hearing {}
-    let answer: Option<std.json.Value> = .None
-    let trouble: Option<str> = .None
-    let is_open = true
-    while is_open && answer.is_none() && trouble.is_none() {
-        if Stop.is_asked() { trouble = .Some("the person stopped it") }
-        if all.len() > MOST_BYTES { trouble = .Some("the server said too much") }
-        Person.tell(.Passes)
-        let count = child.read_within(mut all, GLANCE) catch {
-            std.sys.IoError { kind: .TimedOut, .. } => continue
-            std.sys.IoError { .. } => 0
-        }
-        is_open = count > 0
-        if id is .Some(number) {
-            // A server may keep the stream open after the answer.
-            match try hearing.hear(all.view_of(), number) {
-                .Ok(found) => answer = found
-                .Err(ToolError { why }) => trouble = .Some(why)
-            }
-        }
+pub fn FarServer.exchange(mut s: FarServer, message: std.bytes.Bytes, id: Option<jsonrpc.Id>, seconds: u64)
+    -> Option<std.json.Value>
+    needs { Web, Stop, Person }
+    fails { ToolError }
+{
+    let request = s.request(.Post, seconds)?
+        .with_json_body(std.text.from_utf8_lossy(message.view_of()))
+    let listener = Listener { hearing: Hearing { id: id.clone() } }
+    let asked = try ask_web(request, MOST_BYTES, mut listener)
+    let hearing = listener.hearing.clone()
+    let .Ok(answered) = asked else { fail ToolError { why: "the server said too much" } }
+    if hearing.trouble is .Some(why) { fail ToolError { why } }
+    let .Some(heard) = answered else { fail ToolError { why: "the person stopped it" } }
+    let answer = hearing.answer.clone()
+
+    if heard.status == 0 || (heard.trouble.is_some() && answer.is_none()) {
+        let trouble = heard.trouble ?? Trouble { why: "there is no answer" }
+        fail ToolError { why: "it cannot be reached: ${start_of(trouble.why, GLIMPSE)}" }
     }
-    if is_open {
-        std.sys.PipeChild.abort(move child)
-        if trouble is .Some(why) { fail ToolError { why } }
-        s.remember(hearing.head)
-        return answer
+    if heard.status == SESSION_ENDED { s.session = "" }
+    if heard.status < 200 || heard.status > 299 {
+        fail ToolError { why: refusal_of(heard.status, heard.text()) }
     }
-    let end = std.sys.PipeChild.close(move child) catch {
-        std.sys.IoError { kind, .. } => fail ToolError { why: "curl did not end well: $kind" }
-    }
-    if trouble is .Some(why) { fail ToolError { why } }
-    if answer.is_some() {
-        s.remember(hearing.head)
-        return answer
-    }
-    if !(end.status is .Code(0)) {
-        fail ToolError { why: "it cannot be reached: ${start_of(visible(end.stderr.trim()), GLIMPSE)}" }
-    }
-    let (head, start) = head_in(all.view_of()) ?? fail ToolError { why: "the server answered nothing" }
-    let body = std.text.from_utf8_lossy(all.view_of()[start..])
-    if head.status == SESSION_ENDED { s.session = "" }
-    if head.status < 200 || head.status > 299 { fail ToolError { why: refusal_of(head.status, body) } }
-    s.remember(.Some(head))
-    if id is .Some(number) { return answer_to(body, number)? }
+    s.remember(heard.headers.get("Mcp-Session-Id") ?? "")
+    if answer.is_some() { return answer }
+    if id is .Some(number) && !is_events(heard) { return answer_to(heard.text(), number)? }
     .None
 }
 
-/// What each request has in common.
-pub fn FarServer.orders(s: FarServer, seconds: u64) -> Vec<str> {
-    let out: Vec<str> = [
-        "url = ${quoted(s.address)}"
-        "user-agent = \"ichor/$VERSION\""
-        "proto = \"=http,https\""
-        "connect-timeout = 20"
-        "max-time = $seconds"
-        "include"
-        "suppress-connect-headers"
-        "no-buffer"
-        "globoff"
-        "silent"
-        "show-error"
-    ]
-    for line in s.headers { out.push("header = ${quoted(line)}") }
-    if !s.version.is_empty() { out.push("header = ${quoted("MCP-Protocol-Version: ${s.version}")}") }
-    if !s.session.is_empty() { out.push("header = ${quoted("Mcp-Session-Id: ${s.session}")}") }
-    out
+/// Whether the answer is a stream of events.
+priv fn is_events(heard: Heard) -> bool {
+    let kind = std.text.lower(heard.headers.get("Content-Type") ?? "")
+    heard.status == 200 && kind.starts_with("text/event-stream")
 }
 
-pub fn FarServer.remember(mut s: FarServer, head: Option<Head>) {
-    let .Some(known) = head else { return }
-    if !known.session.is_empty() && is_one_line(known.session) { s.session = known.session.clone() }
+/// What each request has in common.
+pub fn FarServer.request(s: FarServer, method: http.Method, seconds: u64) -> http.ClientRequest
+    fails { ToolError }
+{
+    let request = http.ClientRequest.new(method, s.address).with_timeout(within(seconds))
+    let headers = s.headers.clone()
+    headers.push(("User-Agent", "ichor/$VERSION"))
+    headers.push(("Accept", "application/json, text/event-stream"))
+    if !s.version.is_empty() { headers.push(("MCP-Protocol-Version", s.version.clone())) }
+    if !s.session.is_empty() { headers.push(("Mcp-Session-Id", s.session.clone())) }
+    for (name, value) in headers {
+        request = request.with_header(name, value) catch { problem => fail unsendable(problem) }
+    }
+    request
+}
+
+/// Without the value, as that may be a key.
+priv fn unsendable(_: http.InvalidHeader) -> ToolError {
+    ToolError { why: "one of its headers has a character that does not belong there" }
+}
+
+pub fn FarServer.remember(mut s: FarServer, session: str) {
+    if !session.is_empty() && is_one_line(session) { s.session = session.clone() }
 }
 
 /// Tells a server that keeps a session that it is over. It is no trouble when that fails.
-priv fn leave(server: FarServer) needs { std.sys.Process } {
+priv fn leave(server: FarServer) needs { Web } {
     if server.session.is_empty() { return }
-    let orders = server.orders(LEAVE_PATIENCE)
-    orders.push("request = \"DELETE\"")
-    let child = std.sys.spawn_stdin(curl_by_orders()) catch { std.sys.IoError { .. } => return }
-    child.write_all(std.text.join(orders, "\n")) ?? ()
-    child.close_stdin()
-    let _ = std.sys.PipeChild.close(move child) catch { std.sys.IoError { .. } => return }
-}
-
-/// Curl without the settings of the person. What it is to do comes through a pipe, as there are keys in it.
-priv fn curl_by_orders() -> std.sys.Command {
-    let command = std.sys.command(curl())
-    for word in ["--disable", "--config", "-"] { std.sys.arg(mut command, word) }
-    command.stderr = .Capture
-    command
+    let request = server.request(.Delete, LEAVE_PATIENCE) catch { ToolError { .. } => return }
+    if (try Web.begin(request)).is_err() { return }
+    while !Web.next().any({ tiding => tiding is .Over }) {}
 }
 
 priv fn refusal_of(status: u64, body: str) -> str {
@@ -231,60 +204,20 @@ priv fn refusal_of(status: u64, body: str) -> str {
     if words.is_empty() { "the server answered with status $status" } else { "status $status: $words" }
 }
 
-/// The status and the headers that count, and where the answer itself begins.
-priv fn head_in(all: [u8]) -> Option<(Head, u64)> {
-    let start: u64 = 0
-    loop () {
-        let end = start
-        while end + 4 <= all.len() && !ends_head(all, end) { end += 1 }
-        if end + 4 > all.len() { return .None }
-        let lines = std.text.from_utf8_lossy(all[start..end]).lines()
-        let status = std.num.parse_u64("${lines.get_cloned(0) ?? ""} 0 ".split(" ")[1]) ?? 0
-        start = end + 4
-        // Something was said before the answer, such as that it may go on.
-        if status >= 100 && status < 200 { continue() }
-        let head = Head { status, session: "", is_stream: false }
-        for line in lines {
-            let colon = (try line.find(":")).ok() ?? continue
-            let value = line[colon + 1..].trim()
-            match std.text.lower(line[0..colon]) {
-                "mcp-session-id" => head.session = value
-                "content-type" => head.is_stream = std.text.lower(value).starts_with("text/event-stream")
-                _ => {}
-            }
-        }
-        return .Some((head, start))
+/// Goes on with a line of the stream, and keeps the answer when that has come.
+pub fn Hearing.hear(mut h: Hearing, line: str) {
+    let .Some(id) = h.id.clone() else { return }
+    let plain = if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line.clone() }
+    if plain.starts_with("data:") {
+        h.event.push(plain["data:".len()..])
+        h.event.push("\n")
     }
-}
-
-priv fn ends_head(all: [u8], at: u64) -> bool {
-    all[at] == '\r' && all[at + 1] == '\n' && all[at + 2] == '\r' && all[at + 3] == '\n'
-}
-
-/// Goes on reading a stream, and gives the answer to a request when that has come.
-pub fn Hearing.hear(mut h: Hearing, all: [u8], id: jsonrpc.Id) -> Option<std.json.Value> fails { ToolError } {
-    if h.head.is_none() {
-        let .Some((head, start)) = head_in(all) else { return .None }
-        h.head = .Some(head)
-        h.at = start
+    if !plain.is_empty() { return }
+    let event = std.mem.take(mut h.event)
+    match try answer_to(event, id) {
+        .Ok(found) => h.answer = found
+        .Err(ToolError { why }) => h.trouble = .Some(why)
     }
-    let is_stream = h.head is .Some(head) && head.is_stream && head.status == 200
-    if !is_stream { return .None }
-    let end = std.bytes.find_byte(all, h.at, all.len(), '\n')
-    while end < all.len() {
-        let line = std.text.from_utf8_lossy(all[h.at..end])
-        h.at = end + 1
-        end = std.bytes.find_byte(all, h.at, all.len(), '\n')
-        let plain = if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line }
-        if plain.starts_with("data:") {
-            h.event.push(plain["data:".len()..])
-            h.event.push("\n")
-        }
-        if !plain.is_empty() { continue }
-        let event = std.mem.take(mut h.event)
-        if answer_to(event, id)? is .Some(answer) { return .Some(answer) }
-    }
-    .None
 }
 
 /// The answer to a request, if this message is one.
