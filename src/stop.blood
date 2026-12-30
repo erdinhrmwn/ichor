@@ -90,11 +90,11 @@ priv fn listen_for_ends() -> std.sync.Mutex<Ends> needs { std.sys.Signals } {
 priv fn is_key_before_end(ends: std.sync.Mutex<Ends>, is_ending: std.sync.Atomic<bool>) -> bool
     needs { std.sys.Signals, std.sys.Poll }
 {
-    // Windows has nothing else to listen to, and other ways to look for keys.
-    if std.os.target() is .Windows { return true }
     loop () {
         if is_end_wanted(ends) { is_ending.store(true, .SeqCst) }
         if is_ending.load(.SeqCst) { return false }
+        // There reading waits by itself, and closing the window ends the program.
+        if std.os.target() is .Windows { return true }
         // Without a way to look, reading waits by itself.
         if is_input_within(GLANCE) ?? true { return true }
         continue()
