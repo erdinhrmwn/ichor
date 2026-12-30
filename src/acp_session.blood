@@ -43,6 +43,7 @@ priv struct AcpResource { uri: str = "", text: Option<str> = .None }
 /// A conversation, as the program that Ichor starts for it. A thread of its own listens to the editor.
 priv fn talk_to_editor(number: u64, id: str, server: Server, is_fenced: bool) -> u8
     needs {
+        std.os.Libc,
         std.sys.Dns,
         std.sys.Net,
         std.sys.Random,
@@ -68,6 +69,7 @@ priv fn talk_to_editor(number: u64, id: str, server: Server, is_fenced: bool) ->
 
 priv fn begin_talk(number: u64, id: str, first: jsonrpc.Request, server: Server, is_fenced: bool)
     needs {
+        std.os.Libc,
         std.sys.TlsRoots,
         std.sys.Random,
         std.sys.Poll,
@@ -94,20 +96,27 @@ priv fn begin_talk(number: u64, id: str, first: jsonrpc.Request, server: Server,
             return
         }
     }
-    provide {
-        Stop.ByEditor,
-        Person.InEditor(number, id.clone(), folder.clone()),
-        Web.Live,
-        Model.Live(server.clone()),
-        Helpers.Live(server.clone()),
-        Jobs.Live,
-        Outer.Live,
-    } {
-        let place = server.base.clone()
-        let desk = Desk { server: place, folder, theme: Theme.none(), is_fenced, began: id.clone() }
-        desk.is_for_program = true
-        desk.more_servers = [ plan_from(one) for one in beginning.servers ]
-        converse(number, first, mut desk)
+    try {
+        provide {
+            Stop.ByEditor,
+            Person.InEditor(number, id.clone(), folder.clone()),
+            http.tls.Live,
+            Web.Live,
+            Model.Live(server.clone()),
+            Helpers.Live(server.clone()),
+            Jobs.Live,
+            Outer.Live,
+        } {
+            let place = server.base.clone()
+            let desk = Desk { server: place, folder, theme: Theme.none(), is_fenced, began: id.clone() }
+            desk.is_for_program = true
+            desk.more_servers = [ plan_from(one) for one in beginning.servers ]
+            converse(number, first, mut desk)
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            refuse(first.id, jsonrpc.RpcError.internal_error("nothing can be waited for: $kind"))
+        }
     }
 }
 

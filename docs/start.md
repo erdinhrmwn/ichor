@@ -109,6 +109,17 @@ export ICHOR_ENDPOINT="https://api.example.com/v1"
 export ICHOR_API_KEY="..."
 ```
 
+### Behind a proxy
+
+Ichor takes the proxy from the same settings as other programs:
+
+```bash
+export HTTPS_PROXY="http://proxy.example.com:3128"
+export NO_PROXY="internal.example.com"
+```
+
+`ALL_PROXY` works as well, and `http_proxy` for addresses without encryption. The proxy sees which server Ichor talks to, but neither your key nor your code. A server on your own computer is always reached without one.
+
 ## Give it a task
 
 Start Ichor in the folder of a project, and say what you want:
@@ -137,7 +148,8 @@ Try a small task first, in a project that you have committed. Then `/diff` shows
 | `there is no key for ...` | Run `ichor setup`, and enter the key of this server |
 | `has to begin with https://` | Use `https`, or a server on this computer |
 | `Ichor needs TLS 1.3` | The server only knows an older encryption. Put a newer proxy in front of it, or use another server |
-| `Ichor does not use proxies yet` | Ichor connects by itself, whatever `HTTPS_PROXY` says. Allow it to reach your server directly |
+| `the proxy wants another name and password` | Look at `HTTPS_PROXY`. Special characters in it are written as `%40` and the like |
+| `Ichor knows only proxies with http://` | Use a proxy of that kind. SOCKS is not supported |
 | `what it answers is no HTTP` | The address leads to something else than a web server, or the server is not strict about HTTP |
 | `the server said no (401)` | The key is wrong, or belongs to another server |
 | `the connection to the server was lost` | Ichor has tried for a minute. Check your connection, then write `go on` |

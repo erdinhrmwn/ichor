@@ -138,6 +138,29 @@ priv shareable extern service Console {
         = "ReadConsoleInputW"
 }
 
+/// Has the system ask from time to time whether the other side of a connection is still there. Without that,
+/// nobody finds out that a network is gone while an answer is waited for.
+priv fn stay_awake(fd: std.os.Fd) needs { std.os.Libc } {
+    // The system has its own numbers for: ask at all, begin after, again after, and give up after so many.
+    let (ask, idle, again, most): (i32, i32, i32, i32) = match std.os.target() {
+        .Linux => (9, 4, 5, 6)
+        .MacOs => (8, 16, 257, 258)
+        _ => (8, 3, 17, 16)
+    }
+    // It is no trouble when a system does not know one of them.
+    std.os.set_option(fd, std.os.SOL_SOCKET, ask, 1) ?? ()
+    for (name, value) in [(idle, QUIET_SECONDS), (again, SECONDS_BETWEEN), (most, MOST_UNANSWERED)] {
+        std.os.set_option(fd, TCP, name, value) ?? ()
+    }
+}
+
+priv const TCP: i32 = std.os.IPPROTO_TCP
+/// After so many seconds without a word the other side is asked, again after so many, and so often. A dead
+/// connection is found out about within a minute.
+priv const QUIET_SECONDS: i32 = 15
+priv const SECONDS_BETWEEN: i32 = 10
+priv const MOST_UNANSWERED: i32 = 4
+
 /// The program that runs a line, and what it is given. PowerShell is on every Windows.
 priv fn shell_words(line: str) -> Vec<str> needs { std.sys.Env } {
     if !(std.os.target() is .Windows) { return ["/bin/sh", "-c", line.clone()] }

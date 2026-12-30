@@ -1,27 +1,8 @@
-/// Requests over the web, by the client that comes with Blood. It keeps its connections, so that the next
-/// step of a task does not have to open one again.
+/// Requests over the web, and what is made of the answers. `curl.blood` does the talking.
 namespace ichor
 
-/// Who may be asked is decided before: `Server.new` takes no address without encryption, except on this
-/// computer, and a server in the network of a company is as good as any.
-priv const WEB: http.ClientReactorConfig = http.ClientReactorConfig {
-    allow_http: true
-    allow_private_ips: true
-}
-
-/// How long opening a connection may take, in milliseconds.
-priv const OPENING: u64 = 20_000
-/// How long a server may be silent in the middle of an answer, in milliseconds. After that the connection is
-/// taken for dead, as after a change of networks.
-priv const LONGEST_SILENCE: u64 = 300_000
-/// The server is asked first whether it wants a body that is larger: a refusal is lost while that is sent.
-priv const LARGE_BODY: u64 = 1_000_000
 /// The way in which a server may pack a page.
 priv const PACKED: str = "gzip"
-/// So many bytes are taken at once.
-priv const SIP: u64 = 65_536
-/// So often a request is sent again because the kept connection was dead. No server has seen it then.
-priv const MOST_STALE: u64 = 4
 
 /// The way to the web, for one request at a time.
 pub service Web {
@@ -42,279 +23,31 @@ pub enum Tiding {
 }
 
 pub layer Web.Live: Web
-    needs {
-        std.sys.Net,
-        std.sys.Poll,
-        std.sys.Clock,
-        std.sys.Random,
-        std.sys.TlsRoots,
-        std.sys.Dns,
-        std.sys.Env,
-    }
+    needs { http.Tls, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns, std.sys.Env }
+    fails { std.sys.IoError }
 {
-    let line: std.sync.Mutex<Line> = no_line()
-    defer hang_up(move line)
+    let curl: std.sync.Mutex<Curl> = new_curl()?
+    let proxies: Proxies = proxies_here()
+    defer put_away(move curl)
 
     fn begin(request: http.ClientRequest) fails { Trouble } {
-        std.sync.Mutex.with(line) { mut l => l.begin(request)? }
+        std.sync.Mutex.with(curl) { mut c => c.begin(request, proxies)? }
     }
-    fn next() -> Vec<Tiding> { std.sync.Mutex.with(line) { mut l => l.next() } }
-    fn leave() { std.sync.Mutex.with(line) { mut l => l.leave() } }
+    fn next() -> Vec<Tiding> { std.sync.Mutex.with(curl) { mut c => c.next() } }
+    fn leave() { std.sync.Mutex.with(curl) { mut c => c.leave() } }
 }
 
-/// The connections, and the request that is on its way. The lists have one thing in them or none.
-priv linear struct Line {
-    cores: Vec<http.ClientReactorCore>
-    /// Whom this computer trusts to vouch for servers. Reading that takes a while, so it is done once.
-    roots: Vec<std.sync.Shared<tls.TrustStore>>
-    bodies: Vec<http.BodyHandle>
-    ticket: Option<http.ReactorTicket>
-    request: Option<http.ClientRequest>
-    stale: u64
-    /// Where servers are. Looking that up cannot be stopped, so it is done once for each.
-    places: Map<str, Vec<str>>
-    /// The setting for a proxy, if there is one.
-    proxy: str
+priv fn new_curl() -> std.sync.Mutex<Curl> needs { std.sys.Poll } fails { std.sys.IoError } {
+    std.sync.Mutex.new(Curl.open()?)
 }
 
-priv fn no_line() -> std.sync.Mutex<Line> needs { std.sys.Env } {
-    std.sync.Mutex.new(Line {
-        cores: Vec.new_linear()
-        roots: Vec.new_linear()
-        bodies: Vec.new_linear()
-        ticket: .None
-        request: .None
-        stale: 0
-        places: Map.new()
-        proxy: proxy_setting()
-    })
-}
-
-/// The name of the setting that wants a proxy, or nothing.
-priv fn proxy_setting() -> str needs { std.sys.Env } {
-    for name in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
-        if !(std.sys.Env.var(name) ?? "").is_empty() { return name.clone() }
-    }
-    ""
-}
-
-priv fn hang_up(move line: std.sync.Mutex<Line>)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
-{
-    let l = std.sync.Mutex.into_inner(move line)
-    l.leave()
-    let Line { cores, roots, bodies, .. } = move l
-    bodies.drain_with { move body =>
-        let _: Option<http.ClientReactorCore.Close> =
-            (try cores[0].submit_close(move body, .Abort, std.sys.Clock.now())).ok()
-    }
-    cores.drain_with { move core => http.ClientReactorCore.shutdown(move core) }
-    roots.drain_with { move one => std.sync.Shared.release(move one) }
-}
-
-priv fn Line.begin(mut l: Line, request: http.ClientRequest)
-    needs {
-        std.sys.Net,
-        std.sys.Poll,
-        std.sys.Clock,
-        std.sys.Random,
-        std.sys.TlsRoots,
-        std.sys.Dns,
-    }
-    fails { Trouble }
-{
-    l.leave()
-    let asking = request.clone()
-    if request.body.len() > LARGE_BODY {
-        asking = (try asking.with_header("Expect", "100-continue")).ok() ?? request.clone()
-    }
-    l.request = .Some(asking.clone())
-    l.stale = 0
-    l.send(asking)?
-}
-
-priv fn Line.send(mut l: Line, request: http.ClientRequest)
-    needs {
-        std.sys.Net,
-        std.sys.Poll,
-        std.sys.Clock,
-        std.sys.Random,
-        std.sys.TlsRoots,
-        std.sys.Dns,
-    }
-    fails { Trouble }
-{
-    if l.cores.len_linear() == 0 {
-        let core = http.ClientReactorCore.open(WEB) catch {
-            std.sys.IoError { kind, .. } => fail Trouble { why: "nothing can be waited for: $kind" }
-        }
-        l.cores.push_linear(move core)
-    }
-    let url = http.parse_url(request.url) catch { _ => fail Trouble { why: "it is no address" } }
-    if url.scheme == .Https && l.roots.len_linear() == 0 {
-        let store = tls.TrustStore.system() catch {
-            _ => fail Trouble { why: "the certificates of this computer cannot be read" }
-        }
-        l.roots.push_linear(std.sync.Shared.new(move store))
-    }
-    let places = l.places.get_cloned(url.host) ?? []
-    if places.is_empty() {
-        places = address_of(url.host) catch {
-            _ => fail trouble_in(.Dns { host: url.host.clone(), detail: "" })
-        }
-        l.places.insert(url.host.clone(), places.clone())
-    }
-    let ready = prepare(l.roots, request, places) catch { problem => fail trouble_of(problem) }
-    let ticket = l.cores[0].submit_open(move ready, std.sys.Clock.now()) catch {
-        problem => fail trouble_of(problem)
-    }
-    l.ticket = .Some(ticket)
-}
-
-priv fn address_of(host: str) -> Vec<str> needs { std.sys.Dns } fails { http.FetchError } {
-    if http.parse_ip(host).is_some() { return [host.clone()] }
-    provide { http.DnsLookup } { http.HostLookup.resolve(host)? }
-}
-
-priv fn prepare(roots: Vec<std.sync.Shared<tls.TrustStore>>, request: http.ClientRequest, places: Vec<str>)
-    -> http.PreparedOpen
-    fails { http.ClientError }
-{
-    if roots.len_linear() == 0 { return WEB.prepare_request(request.clone(), .None, places)? }
-    WEB.prepare_request_shared(request.clone(), .Some(std.sync.Shared.share(roots[0])), places)?
-}
-
-priv fn Line.leave(mut l: Line) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
-    let ticket = l.ticket.clone() ?? return
-    l.ticket = .None
-    l.request = .None
-    let _ = l.cores[0].submit_cancel(ticket, std.sys.Clock.now())
-    l.close_body(.Abort)
-}
-
-/// Lets go of the answer. After a graceful end its connection is kept for the next request.
-priv fn Line.close_body(mut l: Line, how: http.ClientReactorCore.CloseMode)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
-{
-    let body = l.bodies.pop_linear() catch { NotFound => return }
-    let _: Option<http.ClientReactorCore.Close> =
-        (try l.cores[0].submit_close(move body, how, std.sys.Clock.now())).ok()
-}
-
-priv fn Line.next(mut l: Line) -> Vec<Tiding>
-    needs {
-        std.sys.Net,
-        std.sys.Poll,
-        std.sys.Clock,
-        std.sys.Random,
-        std.sys.TlsRoots,
-        std.sys.Dns,
-    }
-{
-    let ticket = l.ticket.clone() ?? return [.Over]
-    let tidings: Vec<Tiding> = []
-    let wait: u64 = if l.cores[0].has_events() { 0 } else { GLANCE }
-    let _ = l.cores[0].poll_once(.Some(wait)) catch {
-        std.sys.IoError { kind, .. } => {
-            tidings.push(.Broke(Trouble { why: "nothing can be waited for: $kind" }))
-            l.leave()
-            return tidings
-        }
-    }
-    let events = l.cores[0].take_events()
-    events.drain_with { move event => l.take(move event, ticket, mut tidings) }
-    tidings
-}
-
-/// Turns an event of the client into what the rest of Ichor knows.
-priv fn Line.take(
-    mut l: Line,
-    move event: http.ReactorEvent,
-    ticket: http.ReactorTicket,
-    mut out: Vec<Tiding>,
-)
-    needs {
-        std.sys.Net,
-        std.sys.Poll,
-        std.sys.Clock,
-        std.sys.Random,
-        std.sys.TlsRoots,
-        std.sys.Dns,
-    }
-{
-    match move event {
-        .Opened { slot, gen, response } => {
-            let (status, headers, body) = http.OpenedResponse.into_parts(move response)
-            l.bodies.push_linear(move body)
-            // Of a request that nobody waits for any more.
-            if slot != ticket.slot || gen != ticket.gen {
-                l.close_body(.Abort)
-                return
-            }
-            out.push(.Opened { status: status.to_u64(), headers })
-            l.read_on(mut out)
-        }
-        .OpenFailed { slot, gen, err, retryable_stale } => {
-            if slot != ticket.slot || gen != ticket.gen { return }
-            l.ticket = .None
-            let again = l.request.clone()
-            if retryable_stale && l.stale < MOST_STALE && again is .Some(request) {
-                l.stale += 1
-                match try l.send(request) {
-                    .Ok(_) => return
-                    .Err(why) => out.push(.Broke(why.clone()))
-                }
-            } else {
-                // It may have moved.
-                l.places = Map.new()
-                let trouble = trouble_of(err)
-                if trouble.may_pass && !l.proxy.is_empty() {
-                    trouble.why.push(" (${l.proxy} is set, but Ichor does not use proxies yet)")
-                }
-                out.push(.Broke(trouble))
-            }
-            out.push(.Over)
-        }
-        .ReadDone { slot, gen, chunk } => {
-            if slot != ticket.slot || gen != ticket.gen { return }
-            let is_last = chunk.done
-            if !chunk.data.is_empty() { out.push(.Came(chunk.data)) }
-            if !is_last {
-                l.read_on(mut out)
-                return
-            }
-            l.close_body(.Graceful)
-            l.ticket = .None
-            out.push(.Over)
-        }
-        .ReadFailed { slot, gen, err } => {
-            if slot != ticket.slot || gen != ticket.gen { return }
-            l.close_body(.Abort)
-            l.ticket = .None
-            out.push(.Broke(trouble_of(err)))
-            out.push(.Over)
-        }
-        .Closed { .. } => {}
-    }
-}
-
-priv fn Line.read_on(mut l: Line, mut out: Vec<Tiding>)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
-{
-    let body = l.bodies.pop_linear() catch { NotFound => return }
-    let asked = try l.cores[0].submit_read(body, SIP, std.sys.Clock.now())
-    l.bodies.push_linear(move body)
-    let .Some(problem) = asked.err() else { return }
-    out.push(.Broke(trouble_of(problem)))
-    out.push(.Over)
-    l.leave()
+priv fn put_away(move curl: std.sync.Mutex<Curl>) needs { http.Tls, std.sys.Net, std.sys.Poll } {
+    Curl.close(std.sync.Mutex.into_inner(move curl))
 }
 
 /// Milliseconds for a request that may take so many seconds.
 priv fn within(seconds: u64) -> http.ClientTimeout {
-    let whole = seconds * 1_000
-    let silence = std.num.min(whole, LONGEST_SILENCE)
-    http.ClientTimeout { connect_ms: OPENING, headers_ms: whole, total_ms: whole, idle_ms: silence }
+    http.ClientTimeout { connect_ms: OPENING, total_ms: seconds * 1_000 }
 }
 
 /// Some servers repeat the key in what they say about it.
@@ -428,33 +161,15 @@ priv fn ask_web(request: http.ClientRequest, most: u64, mut listener: Listener) 
     .Some(heard)
 }
 
+/// What the encryption says when it fails.
 priv fn trouble_of(problem: http.ClientError) -> Trouble {
     match problem {
-        .Request { kind, .. } => trouble_in(kind)
-        .Response { kind: .BodyTooLarge { .. }, .. } => Trouble { why: "the answer is far too long" }
-        // It never got as far as a status.
-        .Response { status: 0, .. } => Trouble { why: "what it answers is no HTTP" }
-        .Response { .. } => Trouble { why: "the answer is not whole", may_pass: true }
-    }
-}
-
-priv fn trouble_in(cause: http.RequestError) -> Trouble {
-    match cause {
-        .Dns { host, .. } => Trouble { why: "there is no address for ${visible(host)}", may_pass: true }
-        .Connect { detail } | .Transport { detail } | .BodyRead { detail } => {
-            Trouble { why: visible(detail), may_pass: true }
-        }
-        .Timeout { phase: .Connect } => Trouble { why: "it took too long to connect", may_pass: true }
-        .Timeout { phase: .Idle } => Trouble { why: "it went silent in the middle", may_pass: true }
-        // Asking again would take as long.
-        .Timeout { .. } => Trouble { why: "it took too long to answer" }
-        .Tls { kind: .Closed, .. } => {
+        .Request { kind: .Tls { kind: .Closed, .. }, .. } => {
             Trouble { why: "it hung up while the encryption began", may_pass: true }
         }
-        .Tls { kind, detail } => Trouble { why: words_for_tls(kind, detail) }
-        .InvalidUrl { detail } => Trouble { why: visible(detail) }
-        .Cancelled => Trouble { why: "it was stopped" }
-        _ => Trouble { why: "the request cannot be sent like this" }
+        .Request { kind: .Tls { kind, detail }, .. } => Trouble { why: words_for_tls(kind, detail) }
+        .Request { kind: .Transport { detail }, .. } => Trouble { why: visible(detail), may_pass: true }
+        _ => Trouble { why: "the encrypted connection failed", may_pass: true }
     }
 }
 

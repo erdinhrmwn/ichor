@@ -14,7 +14,7 @@ blood build ichor.main -o ichor           # ./ichor is ignored by Git
 - Ichor is native Blood. For anything new, take the first of these that can do it:
   1. `std`: search with `blood map --sig 'std.*WORD*'` and `blood guide std`.
   2. A package of Blood: `blood pkg search WORD`, `blood guide packages`. In use are `ansi`, `diff`, `fuzzy`,
-     `git`, `html`, `http`, `image`, `jsonrpc`, `regex`, `semver`, `syntax`, `tar`, `tls`, `walk`, `yaml` and `zip`.
+     `git`, `html`, `http` with `http.tls`, `image`, `jsonrpc`, `regex`, `semver`, `syntax`, `tar`, `walk`, `yaml` and `zip`.
   3. Blood that you write here.
   4. Another program, and only with a comment that says why 1 to 3 cannot. These are left: the shell and the
      sandbox of the system for commands, `git worktree add` (the `git` package only reads), and the program of
@@ -58,7 +58,8 @@ blood build ichor.main -o ichor           # ./ichor is ignored by Git
 - In an editor (`ichor acp`) only messages of the protocol go to the output, all by `Post.write` or `Client.write`.
   What is no clear yes there is a no (`verdict_in`).
 - A page is fetched only from a server that got a yes. One that leads elsewhere is not followed.
-- Requests go through `Web` (`web.blood`), one at a time, and nothing else opens a connection. While they wait,
+- Requests go through `Web` (`web.blood`), one at a time, and nothing else opens a connection. `curl.blood` does
+  the talking, in steps that never wait longer than `GLANCE`. While they wait,
   `Stop` is looked at every tenth of a second. Only looking up the address of a server blocks, once for each. No task of its own is started for them: that is not allowed where
   the terminal is held.
 - Nobody has audited the TLS of Blood yet. `docs/safety.md` says so, and has to until somebody has.

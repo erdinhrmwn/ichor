@@ -1,0 +1,611 @@
+/// A small curl: one request at a time over HTTP/1.1, on connections that are kept. It goes on in steps, and
+/// none of them waits longer than a tenth of a second. The encryption and the reading of heads and pieces
+/// come from Blood's `http` package, whose own client has no proxies and does not notice a dead network.
+namespace ichor
+
+/// Milliseconds to connect, with the greeting of a proxy and of the encryption.
+priv const OPENING: u64 = 20_000
+/// So many bytes are taken at once.
+priv const SIP: u64 = 65_536
+/// So many connections are kept that nobody uses, and for so many nanoseconds.
+priv const MOST_KEPT: u64 = 4
+priv const KEPT_FOR: u64 = 60_000_000_000
+priv const MILLI: u64 = 1_000_000
+
+/// What it takes to reach a server.
+priv struct Route {
+    url: http.Url
+    proxy: Option<Proxy>
+}
+
+/// Whether two requests can share a connection.
+priv fn Route.is_same(r: Route, other: Route) -> bool {
+    r.url.scheme == other.url.scheme && r.url.host == other.url.host && r.url.port == other.url.port
+        && r.proxy == other.proxy
+}
+
+/// A connection: a bare one, or one with encryption. One of the two lists has one thing in it.
+priv linear struct Link {
+    route: Route
+    fds: Vec<std.os.Fd>
+    streams: Vec<http.TlsStream>
+    /// When it was used last.
+    since: u64
+}
+
+/// How far a request has come.
+@derive(Copy, Eq)
+priv enum Stage { Dialing, AskingProxy, Greeting, Talking }
+
+/// A request on its way.
+priv struct Transfer {
+    request: http.ClientRequest
+    stage: Stage = .Dialing
+    /// Addresses that were not tried yet, the next one last.
+    places: Vec<std.sys.SocketAddr> = []
+    /// What is to be sent, and how much of it is on its way.
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    sent: u64 = 0
+    /// What came, and was not understood yet.
+    rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// Nothing until the head of the answer is there.
+    framing: Option<http.BodyFraming> = .None
+    left: u64 = 0
+    pieces: http.ChunkedDecoder = http.ChunkedDecoder.new()
+    may_keep: bool = false
+    /// When this address, and when all of it, has taken too long.
+    dial_end: u64 = 0
+    open_end: u64
+    end: u64
+}
+
+/// The connections, and the request that is on its way. `going` has one thing in it or none.
+pub linear struct Curl {
+    poller: std.sys.Poller
+    going: Vec<Link>
+    kept: Vec<Link>
+    t: Option<Transfer>
+    /// Where servers are. Looking that up cannot be stopped, so it is done once for each.
+    known: Map<str, Vec<std.sys.IpAddr>>
+}
+
+pub fn Curl.open() -> Curl needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    Curl { poller, going: Vec.new_linear(), kept: Vec.new_linear(), t: .None, known: Map.new() }
+}
+
+pub fn Curl.close(move c: Curl) needs { http.Tls, std.sys.Net, std.sys.Poll } {
+    c.leave()
+    let Curl { poller, going, kept, .. } = move c
+    going.drain_with { move link => cut(move link) }
+    kept.drain_with { move link => cut(move link) }
+    std.sys.Poll.close(mut poller) ?? ()
+}
+
+priv fn cut(move link: Link) needs { http.Tls, std.sys.Net } {
+    let Link { fds, streams, .. } = move link
+    streams.drain_with { move stream => http.Tls.close(move stream) }
+    fds.drain_with { move fd => std.sys.Net.close_quiet(move fd) }
+}
+
+/// Begins a request. An earlier one is given up.
+pub fn Curl.begin(mut c: Curl, request: http.ClientRequest, proxies: Proxies)
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns }
+    fails { Trouble }
+{
+    c.leave()
+    let url = http.parse_url(request.url) catch { _ => fail Trouble { why: "it is no address" } }
+    let route = Route { url: url.clone(), proxy: proxies.for_url(url)? }
+    let now = std.sys.Clock.now()
+    let limit = request.timeout.total_ms * MILLI
+    let opening = std.num.min(request.timeout.connect_ms * MILLI, limit)
+    let t = Transfer { request: request.clone(), open_end: now + opening, end: now + limit }
+    if c.take_kept(route) {
+        t.stage = .Talking
+        t.out = words_of_request(request, route)?
+        c.t = .Some(t)
+        return
+    }
+    let (host, port) = (url.host.clone(), url.port)
+    if route.proxy is .Some(proxy) {
+        host = proxy.host.clone()
+        port = proxy.port
+    }
+    for ip in c.addresses_of(host)? { t.places.push(std.sys.SocketAddr.from_ip(ip, port)) }
+    t.places.reverse()
+    c.dial(mut t, route)?
+    c.t = .Some(t)
+}
+
+/// Takes a connection to the same server that is still alive.
+priv fn Curl.take_kept(mut c: Curl, route: Route) -> bool
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock }
+{
+    let now = std.sys.Clock.now()
+    let others: Vec<Link> = Vec.new_linear()
+    loop () {
+        let link = c.kept.pop_linear() catch { NotFound => break }
+        let is_wanted = c.going.len_linear() == 0 && link.route.is_same(route)
+        // A server that has hung up says so, and one that says anything else now is not to be trusted.
+        let is_alive = now < link.since + KEPT_FOR && (try link.read(0)) is .Ok(.None)
+        if !is_alive {
+            cut(move link)
+        } else if is_wanted {
+            c.watch(link)
+            c.going.push_linear(move link)
+        } else {
+            others.push_linear(move link)
+        }
+        continue()
+    }
+    loop () {
+        c.kept.push_linear(others.pop_linear() catch { NotFound => break })
+        continue()
+    }
+    others.drain_with { move link => cut(move link) }
+    c.going.len_linear() > 0
+}
+
+priv fn Curl.addresses_of(mut c: Curl, host: str) -> Vec<std.sys.IpAddr>
+    needs { std.sys.Dns }
+    fails { Trouble }
+{
+    if c.known.get_cloned(host) is .Some(known) { return known }
+    let nowhere = Trouble { why: "there is no address for ${visible(host)}", may_pass: true }
+    let bare = host.replace("[", "").replace("]", "")
+    let found: Vec<std.sys.IpAddr> = []
+    if (try std.sys.IpAddr.parse(bare)).ok() is .Some(ip) {
+        found.push(ip)
+    } else {
+        let names = try {
+            provide { http.DnsLookup } { http.HostLookup.resolve(host)? }
+        } catch {
+            _ => fail nowhere
+        }
+        for name in names {
+            if (try std.sys.IpAddr.parse(name)).ok() is .Some(ip) { found.push(ip) }
+        }
+    }
+    if found.is_empty() { fail nowhere }
+    // The older kind first, as many networks have no way for the newer one.
+    let (old, new) = (found.filter { ip => ip is .V4(_) }, found.filter { ip => ip is .V6(_) })
+    let all = [ ip for ip in old ]
+    for ip in new { all.push(ip) }
+    c.known.insert(host.clone(), all.clone())
+    all
+}
+
+/// Starts to connect to the next address.
+priv fn Curl.dial(mut c: Curl, mut t: Transfer, route: Route)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { Trouble }
+{
+    let last = Trouble { why: "nobody answers there", may_pass: true }
+    loop () {
+        let place = t.places.pop() catch { NotFound => fail last }
+        let now = std.sys.Clock.now()
+        // The time is shared by all addresses, as some may lead nowhere.
+        t.dial_end = now + (std.num.max(t.open_end, now) - now) / (t.places.len() + 1)
+        let started = std.sys.Net.connect_start(place) catch {
+            std.sys.IoError { kind, .. } => {
+                last.why = words_of_failure(kind)
+                continue()
+            }
+        }
+        let fd = match move started {
+            .Connected { fd } => fd
+            .InProgress { fd } => fd
+        }
+        let fds: Vec<std.os.Fd> = Vec.new_linear()
+        fds.push_linear(move fd)
+        let link = Link { route: route.clone(), fds: move fds, streams: Vec.new_linear(), since: now }
+        c.watch(link)
+        c.going.push_linear(move link)
+        t.stage = .Dialing
+        return
+    }
+}
+
+/// Lets the system tell when something happens on a bare connection.
+priv fn Curl.watch(mut c: Curl, link: Link) needs { std.sys.Poll } {
+    if link.fds.len_linear() == 0 { return }
+    let both = std.sys.Interest.of(.Readable).with(.Writable)
+    std.sys.Poll.register_fd(mut c.poller, link.fds[0].borrow(), std.sys.Token { raw: 1 }, both) ?? ()
+}
+
+priv fn Curl.unwatch(mut c: Curl, link: Link) needs { std.sys.Poll } {
+    if link.fds.len_linear() > 0 { std.sys.Poll.deregister_fd(mut c.poller, link.fds[0].borrow()) ?? () }
+}
+
+/// Waits until something may have happened. With encryption reading does that by itself.
+priv fn Curl.wait(mut c: Curl, want: std.sys.Interest) -> bool needs { std.sys.Poll } {
+    if c.going.len_linear() == 0 || c.going[0].fds.len_linear() == 0 { return true }
+    std.sys.Poll.modify_fd(mut c.poller, c.going[0].fds[0].borrow(), std.sys.Token { raw: 1 }, want) ?? ()
+    let events: Vec<std.sys.PollEvent> = []
+    (std.sys.Poll.wait(mut c.poller, mut events, .Some(GLANCE)) ?? 0) > 0
+}
+
+/// Gives the request up.
+pub fn Curl.leave(mut c: Curl) needs { http.Tls, std.sys.Net, std.sys.Poll } {
+    c.t = .None
+    let link = c.going.pop_linear() catch { NotFound => return }
+    c.unwatch(link)
+    cut(move link)
+}
+
+/// Goes on with the request, and says what has come.
+pub fn Curl.next(mut c: Curl) -> Vec<Tiding>
+    needs { std.os.Libc, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock }
+{
+    let out: Vec<Tiding> = []
+    c.step(mut out) catch {
+        trouble => {
+            c.leave()
+            out.push(.Broke(trouble))
+            out.push(.Over)
+        }
+    }
+    out
+}
+
+priv fn Curl.step(mut c: Curl, mut out: Vec<Tiding>)
+    needs { std.os.Libc, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { Trouble }
+{
+    let .Some(t) = std.mem.take(mut c.t) else {
+        out.push(.Over)
+        return
+    }
+    let now = std.sys.Clock.now()
+    if now >= t.end { fail Trouble { why: "it took too long to answer" } }
+    if t.stage != .Talking && now >= t.open_end {
+        fail Trouble { why: "it took too long to connect", may_pass: true }
+    }
+    match t.stage {
+        .Dialing => c.finish_dialing(mut t)?
+        .AskingProxy => c.ask_proxy(mut t)?
+        .Greeting => {
+            let greeted = http.Tls.handshake_within(c.going[0].streams[0], .Some(GLANCE)) catch {
+                problem => fail trouble_of(problem)
+            }
+            if greeted.is_some() { c.start_talking(mut t)? }
+        }
+        .Talking => c.talk(mut t, mut out)?
+    }
+    if out.any({ tiding => tiding is .Over }) { c.finish(t) } else { c.t = .Some(t) }
+}
+
+priv fn Curl.finish_dialing(mut c: Curl, mut t: Transfer)
+    needs { std.os.Libc, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { Trouble }
+{
+    let is_ready = c.wait(std.sys.Interest.of(.Writable))
+    if !is_ready && std.sys.Clock.now() < t.dial_end { return }
+    let trouble: Option<std.sys.IoKind> = .None
+    if is_ready {
+        std.sys.Net.connect_finish(c.going[0].fds[0]) catch {
+            std.sys.IoError { kind, .. } => trouble = .Some(kind)
+        }
+    } else {
+        trouble = .Some(.TimedOut)
+    }
+    let route = c.going[0].route.clone()
+    if trouble is .Some(kind) {
+        c.leave()
+        if !t.places.is_empty() { return c.dial(mut t, route)? }
+        // It may have moved.
+        c.known = Map.new()
+        let who = if route.proxy is .Some(proxy) { "the proxy ${proxy.host}: " } else { "" }
+        fail Trouble { why: "$who${words_of_failure(kind)}", may_pass: true }
+    }
+    stay_awake(c.going[0].fds[0])
+    let is_safe = route.url.scheme is .Https
+    if is_safe && route.proxy is .Some(proxy) {
+        t.stage = .AskingProxy
+        t.out = proxy.words_for(route.url)
+        return
+    }
+    if is_safe { c.greet(mut t)? } else { c.start_talking(mut t)? }
+}
+
+/// Lets a proxy open the way. After that it only passes on what it cannot read.
+priv fn Curl.ask_proxy(mut c: Curl, mut t: Transfer)
+    needs { http.Tls, std.sys.Net, std.sys.Poll }
+    fails { Trouble }
+{
+    let is_asked = c.send(mut t)?
+    let _ = c.wait(std.sys.Interest.of(if is_asked { .Readable } else { .Writable }))
+    let is_open = c.receive(mut t, 0)?
+    let .Some(head) = head_in(mut t.rx, true)? else {
+        if !is_open { fail Trouble { why: "the proxy hung up", may_pass: true } }
+        return
+    }
+    if head.status == 407 { fail Trouble { why: "the proxy wants another name and password" } }
+    if head.status < 200 || head.status > 299 {
+        let may_pass = head.status >= 500
+        fail Trouble { why: "the proxy does not lead there (status ${head.status})", may_pass }
+    }
+    if !t.rx.is_empty() { fail Trouble { why: "the proxy said something of its own" } }
+    c.greet(mut t)?
+}
+
+/// Begins the encryption on the connection.
+priv fn Curl.greet(mut c: Curl, mut t: Transfer)
+    needs { http.Tls, std.sys.Net, std.sys.Poll }
+    fails { Trouble }
+{
+    let link = c.going.pop_linear() catch { NotFound => return }
+    c.unwatch(link)
+    let host = link.route.url.host.clone()
+    let config = http.TlsConnectConfig { server_name: host, alpn_h2: false, timeout_ms: OPENING }
+    let trouble: Option<Trouble> = .None
+    let bare = link.fds.pop_linear() catch {
+        NotFound => {
+            cut(move link)
+            return
+        }
+    }
+    let raw = std.os.into_raw(move bare)
+    match move (try http.Tls.connect_start(raw.to_u64(), config)) {
+        .Ok(stream) => link.streams.push_linear(move stream)
+        .Err(problem) => {
+            // It was not taken over.
+            std.sys.Net.close_quiet(std.os.from_raw(raw))
+            trouble = .Some(trouble_of(problem))
+        }
+    }
+    if trouble is .Some(why) {
+        cut(move link)
+        fail why
+    }
+    c.going.push_linear(move link)
+    t.stage = .Greeting
+}
+
+priv fn Curl.start_talking(mut c: Curl, mut t: Transfer) fails { Trouble } {
+    t.stage = .Talking
+    t.out = words_of_request(t.request, c.going[0].route)?
+    t.sent = 0
+}
+
+/// Sends what is left of the request and takes what comes, which can be at once: a server may refuse a large
+/// request before it has all of it.
+priv fn Curl.talk(mut c: Curl, mut t: Transfer, mut out: Vec<Tiding>)
+    needs { http.Tls, std.sys.Net, std.sys.Poll }
+    fails { Trouble }
+{
+    let sending = try c.send(mut t)
+    let is_sent = sending is .Ok(true)
+    let _ = c.wait(std.sys.Interest.of(if is_sent { .Readable } else { .Writable }))
+    let receiving = try c.receive(mut t, if is_sent { GLANCE } else { 0 })
+    // A refusal counts for more than that the rest of the request was not taken.
+    let is_open = receiving is .Ok(true)
+    if t.framing.is_none() {
+        let head_only = t.request.method == .Head
+        if head_in(mut t.rx, head_only)? is .Some(head) {
+            t.framing = .Some(head.framing)
+            if head.framing is .Sized { len } { t.left = len }
+            let headers = headers_in(head.headers)
+            let says_close = std.text.lower(headers.get("Connection") ?? "").contains("close")
+            t.may_keep = head.minor == 1 && !says_close && is_sent
+            out.push(.Opened { status: head.status.to_u64(), headers })
+        }
+    }
+    let is_whole = false
+    if t.framing is .Some(framing) { is_whole = take_body(mut t, framing, is_open, mut out)? }
+    if is_whole {
+        out.push(.Over)
+        return
+    }
+    if receiving is .Err(problem) { fail problem.clone() }
+    if !is_open {
+        if sending is .Err(problem) { fail problem.clone() }
+        let what = "the answer is not whole"
+        if t.framing.is_none() { what = "it hung up without an answer" }
+        fail Trouble { why: what, may_pass: true }
+    }
+    if sending is .Err(problem) && t.framing.is_none() && t.rx.is_empty() { fail problem.clone() }
+}
+
+/// Takes the part of the answer that has come. True when that was the end of it.
+priv fn take_body(mut t: Transfer, framing: http.BodyFraming, is_open: bool, mut out: Vec<Tiding>) -> bool
+    fails { Trouble }
+{
+    let got = std.mem.replace(mut t.rx, std.bytes.Bytes.new())
+    match framing {
+        .Empty => {
+            if !got.is_empty() { t.may_keep = false }
+            true
+        }
+        .UntilClose => {
+            t.may_keep = false
+            if !got.is_empty() { out.push(.Came(std.bytes.Bytes.into_vec(move got))) }
+            !is_open
+        }
+        .Sized { len: _ } => {
+            let taken = std.num.min(t.left, got.len())
+            // More than was announced: nothing on this connection can be trusted any more.
+            if got.len() > taken { t.may_keep = false }
+            t.left -= taken
+            if taken > 0 { out.push(.Came(got.view_of()[0..taken].to_vec())) }
+            t.left == 0
+        }
+        .Chunked => {
+            let plain = std.bytes.Bytes.new()
+            let used = t.pieces.feed(got.view_of(), mut plain) catch {
+                _ => fail Trouble { why: "the answer comes in pieces that make no sense" }
+            }
+            if !plain.is_empty() { out.push(.Came(std.bytes.Bytes.into_vec(move plain))) }
+            let is_done = t.pieces.is_done()
+            if used < got.len() {
+                if is_done { t.may_keep = false } else { t.rx.push_bytes(got.view_of()[used..]) }
+            }
+            is_done
+        }
+    }
+}
+
+/// Sends as much as goes at once. True when all of it is on its way.
+priv fn Curl.send(mut c: Curl, mut t: Transfer) -> bool needs { http.Tls, std.sys.Net } fails { Trouble } {
+    while t.sent < t.out.len() {
+        let more = c.going[0].write(t.out, t.sent)? ?? return false
+        t.sent += more
+    }
+    c.going[0].flush()?
+}
+
+/// Takes what has come, and waits for it no longer than that. False when the other side has hung up.
+priv fn Curl.receive(mut c: Curl, mut t: Transfer, wait: u64) -> bool
+    needs { http.Tls, std.sys.Net }
+    fails { Trouble }
+{
+    let patience = wait
+    for _ in 0..MOST_SIPS {
+        let .Some(bytes) = c.going[0].read(patience)? else { return true }
+        if bytes.is_empty() { return false }
+        t.rx.push_bytes(bytes)
+        patience = 0
+    }
+    true
+}
+
+/// So often it reads in one step, so that Ctrl-C is heard also when a lot comes.
+priv const MOST_SIPS: u64 = 16
+
+/// The request is over. Keeps its connection when that can be used again.
+priv fn Curl.finish(mut c: Curl, t: Transfer) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let link = c.going.pop_linear() catch { NotFound => return }
+    c.unwatch(link)
+    if !t.may_keep || c.kept.len_linear() >= MOST_KEPT { return cut(move link) }
+    link.since = std.sys.Clock.now()
+    c.kept.push_linear(move link)
+}
+
+/// Writes some of the bytes from there on. Nothing when none can be taken now.
+priv fn Link.write(w: Link, bytes: std.bytes.Bytes, from: u64) -> Option<u64>
+    needs { http.Tls, std.sys.Net }
+    fails { Trouble }
+{
+    if w.streams.len_linear() > 0 {
+        let rest = bytes.view_of()[from..]
+        return http.Tls.write_some_within(w.streams[0], rest, .Some(0)) catch {
+            problem => fail trouble_of(problem)
+        }
+    }
+    let count = std.sys.Net.send_from(w.fds[0], bytes, from) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => return .None
+        std.sys.IoError { kind, .. } => fail Trouble { why: words_of_failure(kind), may_pass: true }
+    }
+    .Some(count)
+}
+
+/// With encryption something may still wait to be sent.
+priv fn Link.flush(w: Link) -> bool needs { http.Tls } fails { Trouble } {
+    if w.streams.len_linear() == 0 { return true }
+    let nothing: [u8] = ""
+    let flushed = http.Tls.write_some_within(w.streams[0], nothing, .Some(0)) catch {
+        problem => fail trouble_of(problem)
+    }
+    flushed.is_some()
+}
+
+/// What has come. Nothing when there is nothing yet, and no bytes when the other side has hung up.
+priv fn Link.read(w: Link, wait: u64) -> Option<Vec<u8>> needs { http.Tls, std.sys.Net } fails { Trouble } {
+    if w.streams.len_linear() > 0 {
+        return http.Tls.read_within(w.streams[0], SIP, .Some(wait)) catch {
+            problem => {
+                // Many hang up without the goodbye that the encryption asks for.
+                let is_end = problem is .Request { kind: .Tls { kind: .Closed, .. }, .. }
+                if !is_end { fail trouble_of(problem) }
+                .Some([])
+            }
+        }
+    }
+    let bytes = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(w.fds[0], mut bytes, SIP) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => return .None
+        std.sys.IoError { kind, .. } => fail Trouble { why: words_of_failure(kind), may_pass: true }
+    }
+    .Some(std.bytes.Bytes.into_vec(move bytes))
+}
+
+/// Takes the head of an answer out of what has come, or nothing while it is not whole. What only says that
+/// the answer will come is left out.
+priv fn head_in(mut rx: std.bytes.Bytes, head_only: bool) -> Option<http.ReplyHead> fails { Trouble } {
+    let odd = Trouble { why: "what it answers is no HTTP" }
+    loop () {
+        let begin: [u8] = "HTTP/1."
+        let seen = std.num.min(rx.len(), begin.len())
+        if rx.view_of()[0..seen] != begin[0..seen] { fail odd }
+        let end = std.bytes.find(rx.view_of(), 0, rx.len(), "\r\n\r\n")
+        if end == rx.len() {
+            if rx.len() > http.MAX_REPLY_HEAD { fail odd }
+            return .None
+        }
+        let head = http.parse_reply_head(rx.view_of(), head_only) catch { _ => fail odd }
+        let rest = std.bytes.Bytes.new()
+        let is_early = head.status < 200 && head.status != 101
+        rest.push_bytes(rx.view_of()[if is_early { end + 4 } else { head.body_start }..])
+        rx = rest
+        if !is_early { return .Some(head) }
+        continue()
+    }
+}
+
+priv fn headers_in(text: str) -> http.ClientHeaders {
+    let out = http.ClientHeaders.new()
+    for line in text.lines() {
+        let colon = (try line.find(":")).ok() ?? continue
+        let value = std.bytes.of_str(line[colon + 1..].trim())
+        let name = line[0..colon].clone()
+        out.append_bytes(name, value) ?? ()
+    }
+    out
+}
+
+/// The whole request. Through a proxy without encryption, that has to be told the whole address.
+priv fn words_of_request(request: http.ClientRequest, route: Route) -> std.bytes.Bytes fails { Trouble } {
+    let headers = ""
+    for one in request.headers.entries() {
+        headers.push("${one.name}: ${std.text.from_utf8_lossy(one.value)}\r\n")
+    }
+    let url = route.url.clone()
+    let start = ""
+    if route.proxy is .Some(proxy) && url.scheme is .Http {
+        start = "http://${url.host}:${url.port}"
+        headers.push(proxy.header())
+    }
+    if request.body.default_content_type() is .Some(kind) && !request.headers.contains("Content-Type") {
+        headers.push("Content-Type: $kind\r\n")
+    }
+    let body = bytes_of_body(request.body)
+    let head = http.format_request_head(request.method, url, "*/*", headers, body.len(), true) catch {
+        _ => fail Trouble { why: "the request cannot be sent like this" }
+    }
+    let out = std.bytes.Bytes.with_capacity(head.len() + start.len() + body.len())
+    // Behind the method stands only the path.
+    let target = (head.find(" ") ?? 0) + 1
+    out.push_str(head[0..target])
+    out.push_str(start)
+    out.push_str(head[target..])
+    out.push_bytes(body)
+    out
+}
+
+priv fn bytes_of_body(body: http.ClientBody) -> Vec<u8> {
+    match body {
+        .Empty => []
+        .Bytes { data } => data.clone()
+        .Text { data } | .Json { data } => std.bytes.of_str(data)
+    }
+}
+
+priv fn words_of_failure(kind: std.sys.IoKind) -> str {
+    match kind {
+        .TimedOut => "it took too long to connect"
+        .BrokenPipe | .UnexpectedEof => "it hung up"
+        .Other { code } if code == std.os.ECONNREFUSED => "Connection refused"
+        .Other { code } if code == std.os.ECONNRESET => "it hung up"
+        _ => "the connection failed ($kind)"
+    }
+}

@@ -1,0 +1,109 @@
+/// Proxies, as other programs take them from the environment.
+namespace ichor
+
+/// A server that passes on what others say.
+@derive(Eq)
+pub struct Proxy {
+    host: str
+    port: u16
+    /// `name:password`, when it wants one.
+    pass: str
+}
+
+/// What the environment says about proxies.
+pub struct Proxies { safe: str = "", bare: str = "", none: str = "" }
+
+/// The names are those that curl reads. `HTTP_PROXY` is none of them: for programs that a web server starts,
+/// it is filled in by whoever asks.
+priv fn proxies_here() -> Proxies needs { std.sys.Env } {
+    let all = first_setting(["all_proxy", "ALL_PROXY"])
+    let safe = first_setting(["https_proxy", "HTTPS_PROXY"])
+    let bare = first_setting(["http_proxy"])
+    Proxies {
+        safe: if safe.is_empty() { all.clone() } else { safe }
+        bare: if bare.is_empty() { all } else { bare }
+        none: first_setting(["no_proxy", "NO_PROXY"])
+    }
+}
+
+priv fn first_setting(names: [str]) -> str needs { std.sys.Env } {
+    for name in names {
+        let value = (std.sys.Env.var(name) ?? "").trim()
+        if !value.is_empty() { return value }
+    }
+    ""
+}
+
+/// The proxy for an address, or none. This computer is always reached without one.
+pub fn Proxies.for_url(p: Proxies, url: http.Url) -> Option<Proxy> fails { Trouble } {
+    let wanted = if url.scheme is .Https { p.safe } else { p.bare }
+    if wanted.is_empty() || is_this_computer(url.host) || is_left_out(p.none, url.host) { return .None }
+    .Some(proxy_in(wanted)?)
+}
+
+/// Whether a host is in a list such as `example.com, .internal`, with all that is below it.
+priv fn is_left_out(list: str, host: str) -> bool {
+    let name = std.text.lower(host)
+    list.replace(" ", ",").split(",").any({ one =>
+        let entry = std.text.lower(if one.starts_with(".") { one[1..] } else { one })
+        !entry.is_empty() && (entry == "*" || name == entry || name.ends_with(".$entry"))
+    })
+}
+
+/// Reads `http://name:password@host:port`. Everything but the host may be missing.
+priv fn proxy_in(text: str) -> Proxy fails { Trouble } {
+    let odd = Trouble { why: "the setting for the proxy is no address" }
+    let rest = text.clone()
+    if text.contains("://") {
+        let end = text.find("://") ?? 0
+        if std.text.lower(text[0..end]) != "http" {
+            fail Trouble { why: "Ichor knows only proxies with http://, and not ${visible(text[0..end])}://" }
+        }
+        rest = text[end + "://".len()..].clone()
+    }
+    rest = rest.split("/")[0].clone()
+    let pass = ""
+    let at = last_at(rest)
+    if at is .Some(end) {
+        pass = unescaped(rest[0..end].clone())
+        rest = rest[end + 1..].clone()
+    }
+    let url = http.parse_url("http://$rest/") catch { _ => fail odd }
+    // That is what curl takes when none is named.
+    let port: u16 = if names_port(rest) { url.port } else { 1080 }
+    Proxy { host: url.host.clone(), port, pass }
+}
+
+priv fn last_at(text: str) -> Option<u64> {
+    let i = text.len()
+    while i > 0 {
+        i -= 1
+        if text.byte(i) == '@' { return .Some(i) }
+    }
+    .None
+}
+
+priv fn names_port(address: str) -> bool {
+    let start = address.find("]") ?? 0
+    address[start..].contains(":")
+}
+
+/// `%40` and the like as the signs that they stand for.
+priv fn unescaped(text: str) -> str {
+    let out = ""
+    if (try std.url.decode_segment(text, mut out)).is_ok() { out } else { text.clone() }
+}
+
+/// Asks the proxy to open the way to a server.
+pub fn Proxy.words_for(p: Proxy, url: http.Url) -> std.bytes.Bytes {
+    let place = "${url.host}:${url.port}"
+    let out = std.bytes.Bytes.new()
+    out.push_str("CONNECT $place HTTP/1.1\r\nHost: $place\r\nUser-Agent: ichor/$VERSION\r\n${p.header()}\r\n")
+    out
+}
+
+/// The name and the password, for the proxy alone.
+pub fn Proxy.header(p: Proxy) -> str {
+    if p.pass.is_empty() { return "" }
+    "Proxy-Authorization: Basic ${std.enc.base64_str(p.pass, .Standard)}\r\n"
+}

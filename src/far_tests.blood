@@ -66,6 +66,7 @@ test "a server is asked over the web, and the stream may stay open" {
         std.sys.Dns.Live,
         std.sys.Env.Test,
         std.tasks.PoolTasks,
+        http.tls.Live,
         Web.Live,
         Person.Willing,
         Stop.Never,

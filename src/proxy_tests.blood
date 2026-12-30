@@ -1,0 +1,110 @@
+namespace ichor
+
+/// The proxy for an address, as `host:port` and what it is told of the person.
+priv fn chosen(proxies: Proxies, url: str) -> str fails { Trouble, http.BadUrl } {
+    let .Some(proxy) = proxies.for_url(http.parse_url(url)?)? else { return "none" }
+    "${proxy.host}:${proxy.port} ${proxy.pass}".trim()
+}
+
+test "each kind of address has its proxy, and this computer none" {
+    let p = Proxies { safe: "http://a.example:3128", bare: "b.example", none: "" }
+    assert chosen(p, "https://x.example/")? == "a.example:3128"
+    assert chosen(p, "http://x.example/")? == "b.example:1080"
+    for url in ["http://localhost:1/", "http://127.0.0.1:1/", "https://[::1]/"] {
+        assert chosen(p, url)? == "none"
+    }
+    assert chosen(Proxies {}, "https://x.example/")? == "none"
+}
+
+test "servers can be left out" {
+    let p = Proxies { safe: "http://a.example:1", none: "one.example, .two.example three.example" }
+    for host in ["one.example", "x.ONE.example", "two.example", "three.example"] {
+        assert chosen(p, "https://$host/")? == "none"
+    }
+    assert chosen(p, "https://bone.example/")? != "none"
+    p.none = "*"
+    assert chosen(p, "https://bone.example/")? == "none"
+}
+
+test "a proxy is read from its address, or it is said what is wrong" {
+    let safe = "http://me:p%40s%3as@a.example:8080/"
+    assert chosen(Proxies { safe: safe.clone() }, "https://x.example/")? == "a.example:8080 me:p@s:s"
+    let proxy = proxy_in(safe)?
+    assert proxy.header() == "Proxy-Authorization: Basic bWU6cEBzOnM=\r\n"
+    assert proxy_in("http://[::1]:99")?.port == 99 && proxy_in("[::1]")?.port == 1080
+    for odd in [
+        "socks5://a:1", "https://a:1", "http://", "http://a b:1", "http://a:x", "http://a\r\nX: y:1"
+    ] {
+        assert (try proxy_in(odd)).is_err()
+    }
+    // The password is in none of the words about it.
+    assert (try proxy_in("socks5://me:secret@a:1")) is .Err(Trouble { why, .. }) && !why.contains("secret")
+}
+
+test "the settings are those of other programs" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HTTP_PROXY", "http://evil.example")
+        std.sys.Env.Test.set("ALL_PROXY", "http://all.example")
+        assert proxies_here().bare == "http://all.example"
+        std.sys.Env.Test.set("https_proxy", "http://small.example")
+        std.sys.Env.Test.set("HTTPS_PROXY", "http://large.example")
+        assert proxies_here().safe == "http://small.example"
+    }
+}
+
+/// Answers like a proxy, and gives back what it was asked.
+priv fn serve_as_proxy(listener: std.os.Fd, answer: str) -> str
+    needs { std.sys.Net }
+    fails { std.sys.IoError }
+{
+    let peer = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move peer)
+    let asked = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(peer, mut asked, 4_000)?
+    std.sys.Net.send(peer, std.bytes.of_str(answer))?
+    std.text.from_utf8_lossy(asked.view_of())
+}
+
+@timeout(ms: 30000)
+test "a proxy is told where to go, and not the key" {
+    provide {
+        std.os.Libc,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Test,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        std.sys.Dns.Live,
+        std.sys.Env.Test,
+        std.tasks.PoolTasks,
+        http.tls.Live,
+        Person.Willing,
+        Stop.Never,
+    } {
+        let (listener, address) = nearby()?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Env.Test.set("ALL_PROXY", address.replace("http://", "http://me:pass@"))
+        provide { Web.Live } {
+            let nobody = Listener {}
+            let request = http.ClientRequest.get("https://far.example/a").with_bearer("the-key")?
+            scope {
+                let serving = fork { serve_as_proxy(listener, "HTTP/1.1 407 No\r\n\r\n")? }
+                let answered = try ask_web(request, 1_000, mut nobody)
+                assert answered is .Ok(.Some(heard)) && heard.trouble is .Some(trouble)
+                    && trouble.why.contains("name and password")
+                let asked = std.tasks.Task.join(move serving)
+                assert asked is .Ok(words) && words.starts_with("CONNECT far.example:443 HTTP/1.1\r\n")
+                assert asked is .Ok(all) && all.contains("Basic bWU6cGFzcw==") && !all.contains("the-key")
+            }
+            scope {
+                let hi = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"
+                let serving = fork { serve_as_proxy(listener, hi)? }
+                let plain = http.ClientRequest.get("http://far.example/a")
+                let answered = try ask_web(plain, 1_000, mut nobody)
+                assert answered is .Ok(.Some(heard)) && heard.text() == "hi"
+                let asked = std.tasks.Task.join(move serving)
+                assert asked is .Ok(words) && words.starts_with("GET http://far.example:80/a HTTP/1.1\r\n")
+            }
+        }
+    }
+}

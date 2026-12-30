@@ -14,6 +14,7 @@ priv const ONLY_MINE: u32 = 384
 /// there is nothing to work with, which was told. Another Ichor may have told the key that it was given.
 priv fn server_to_use(theme: Theme, may_ask: bool, told: str) -> Option<Server>
     needs {
+        std.os.Libc,
         std.sys.Dns,
         std.sys.Net,
         std.sys.Random,
@@ -52,6 +53,7 @@ priv fn server_to_use(theme: Theme, may_ask: bool, told: str) -> Option<Server>
 /// Asks for the server and its key, tries them, and keeps them.
 priv fn set_up(theme: Theme) -> Option<Server>
     needs {
+        std.os.Libc,
         std.sys.Dns,
         std.sys.Net,
         std.sys.Random,
@@ -81,6 +83,7 @@ priv fn set_up(theme: Theme) -> Option<Server>
 
 priv fn ask_and_keep(theme: Theme) -> Option<Server>
     needs {
+        std.os.Libc,
         std.sys.Dns,
         std.sys.Net,
         std.sys.Random,
@@ -175,6 +178,7 @@ priv fn why_wrong(problem: SettingError) -> str {
 /// How many models the server has, which it only tells when the key is right.
 priv fn models_of(theme: Theme, server: Server) -> u64
     needs {
+        std.os.Libc,
         std.sys.TlsRoots,
         std.sys.Random,
         std.sys.Poll,
@@ -189,13 +193,19 @@ priv fn models_of(theme: Theme, server: Server) -> u64
     }
     fails { ModelError }
 {
-    provide {
-        Keys.Nobody,
-        Person.AtTerminal(theme.clone(), "/"),
-        Web.Live,
-        Model.Live(server.clone()),
-    } {
-        Model.offers()?.len()
+    try {
+        provide {
+            Keys.Nobody,
+            Person.AtTerminal(theme.clone(), "/"),
+            http.tls.Live,
+            Web.Live,
+            Model.Live(server.clone()),
+        } {
+            Model.offers()?.len()
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail .Unreachable("nothing can be waited for: $kind")
+        problem => fail problem
     }
 }
 

@@ -208,6 +208,7 @@ priv const TALKER_OPTION: str = "--talk"
 /// All that such a program does: reads its order, looks, and reports.
 priv fn work_as_helper() -> u8
     needs {
+        std.os.Libc,
         std.sys.TlsRoots,
         std.sys.Random,
         std.sys.Dns,
@@ -231,6 +232,7 @@ priv fn work_as_helper() -> u8
         provide {
             Stop.AtCtrlC,
             Person.OnPipe,
+            http.tls.Live,
             Web.Live,
             Model.Live(move server),
             Outer.Nobody,
