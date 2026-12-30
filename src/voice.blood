@@ -35,6 +35,8 @@ pub struct Voice {
     priv drawn: Option<(u64, u64)> = .None
     /// Which sign was drawn last.
     priv sign: u64 = 0
+    /// When the rows below were drawn for the last time.
+    priv drawn_at: u64 = 0
 }
 
 priv fn new_voice(theme: Theme) -> std.sync.Mutex<Voice> {
@@ -169,9 +171,12 @@ priv fn Voice.tick(mut v: Voice, theme: Theme)
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Clock, Keys }
 {
     let has_keys = v.typing.read()
-    if has_keys { v.seen = std.sys.Clock.now() }
-    let is_moving = v.work_now().is_some() && (std.sys.Clock.now() - v.since) / TURN != v.sign
-    if has_keys || is_moving { v.draw(theme) }
+    let now = std.sys.Clock.now()
+    if has_keys { v.seen = now }
+    let is_turning = v.work_now().is_some() && (now - v.since) / TURN != v.sign
+    let has_colours = !theme.plain.is_empty()
+    let is_running = has_colours && v.typing.is_moving() && now >= v.drawn_at + TURN
+    if has_keys || is_turning || is_running { v.draw(theme) }
 }
 
 /// What is waited for, as far as that has to be said.
@@ -191,7 +196,8 @@ priv fn Voice.draw(mut v: Voice, theme: Theme)
     let rows: Vec<str> = []
     if v.work_now() is .Some(work) && !theme.plain.is_empty() { rows.push(v.moving_line(theme, work, width)) }
     let first = rows.len()
-    let (written, cursor) = v.typing.rows(theme, width)
+    v.drawn_at = std.sys.Clock.now()
+    let (written, cursor) = v.typing.rows(theme, width, v.drawn_at)
     for row in written { rows.push(row.clone()) }
     let out = v.taken_back()
     if rows.is_empty() {
@@ -246,7 +252,7 @@ pub fn Voice.written(mut v: Voice, theme: Theme) -> Vec<str> needs { std.sys.Std
     let lines = v.typing.take()
     if lines.is_empty() { return lines }
     v.clear()
-    for line in lines { say(sent_line(theme, line)) }
+    for line in lines { say("${sent_line(theme, line)}${noted(theme, "", "added to this task")}") }
     lines
 }
 

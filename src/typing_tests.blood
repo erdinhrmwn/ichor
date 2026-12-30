@@ -1,5 +1,13 @@
 namespace ichor
 
+/// A row without its looks.
+priv fn colourless(row: str, look: Theme) -> str {
+    let out = row.clone()
+    out = out.replace(look.label, "").replace(look.accent, "").replace(look.quiet, "")
+    out = out.replace(look.strong, "").replace(look.plain, "")
+    out
+}
+
 /// What stands below the text after these keys, without its colours.
 priv fn typed(keys: [Key]) -> Typing {
     let t = Typing.new()
@@ -18,16 +26,43 @@ test "lines that are sent wait for the model, and commands for the end" {
 
 test "what is written is shown below, with the cursor in it" {
     let t = typed([.Text("one"), .Enter, .Text("abc"), .Left])
-    let (rows, spot) = t.rows(Theme.none(), 40)
-    assert rows == ["then    one", "› abc"]
+    let (rows, spot) = t.rows(Theme.none(), 40, 0)
+    assert rows == ["next    one", "› abc"]
     let .Some(cursor) = spot else { fail NotFound {} }
     assert cursor.row == 1 && cursor.column == 4
-    assert Typing.new().rows(Theme.none(), 40).0.is_empty()
+    assert Typing.new().rows(Theme.none(), 40, 0).0.is_empty()
+}
+
+test "a line that waits is stamped first, and then on its way" {
+    let t = typed([.Text("one"), .Enter, .Text("/undo"), .Enter])
+    let look = Theme.simple()
+    let (fresh, _) = t.rows(look, 40, 0)
+    assert fresh[0] == "${look.label} NEXT ${look.plain}  ${look.strong}one${look.plain}"
+    assert fresh[1].starts_with("${look.label} THEN ${look.plain}")
+    let signs: Set<str> = Set.new()
+    for i in 0..RUNNING.len() {
+        let (rows, _) = t.rows(look, 40, FRESH + i * BEAT)
+        assert rows[0].starts_with("${look.quiet}next") && rows[0].contains("one")
+        // The rows do not move at once, but all of them as wide as before.
+        assert rows[0].replace("next", "then").replace("one", "/undo") != rows[1]
+        assert width_of(colourless(rows[0], look)) == MARGIN + 3
+        assert signs.insert(colourless(rows[0], look))
+    }
+}
+
+test "of many lines that wait only the first are shown" {
+    let keys: Vec<Key> = []
+    for i in 0..MOST_WAITING + 2 {
+        keys.push(.Text("line $i"))
+        keys.push(.Enter)
+    }
+    let (rows, _) = typed(keys).rows(Theme.none(), 40, 0)
+    assert rows.len() == MOST_WAITING + 1 && rows[MOST_WAITING] == "        2 more"
 }
 
 test "of a long text the rows around the cursor are shown" {
     let t = typed([.Text("a\nb\nc\nd\ne\nf\ng")])
-    let (rows, spot) = t.rows(Theme.none(), 40)
+    let (rows, spot) = t.rows(Theme.none(), 40, 0)
     assert rows == ["  c", "  d", "  e", "  f", "  g"]
     let .Some(cursor) = spot else { fail NotFound {} }
     assert cursor.row == 4 && cursor.column == 3

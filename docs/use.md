@@ -22,7 +22,7 @@ Sometimes the model has a question of its own, with answers to choose from. Take
 
 ## Write while it works
 
-You do not have to wait for the end. Write a line while Ichor works and press Return: the model gets it with its next step. Until then the line waits below, marked `then`.
+You do not have to wait for the end. Write a line while Ichor works and press Return: the model gets it with its next step. Until then the line waits below, marked `next`. A command such as `/undo` is marked `then`, as it waits until the task is over.
 
 - When the task is over before that, your line becomes the next task.
 - Commands such as `/status` wait until the task is over.

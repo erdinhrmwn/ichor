@@ -7,6 +7,13 @@ priv const KEYS_AT_ONCE: u64 = 200
 priv const TYPING_ROWS: u64 = 5
 /// Somebody who has not pressed a key for so long is not writing any more.
 priv const PAUSE: u64 = 700_000_000
+/// So many lines that wait are shown, and how many more there are.
+priv const MOST_WAITING: u64 = 4
+/// So long a line that was just sent has its label on a red ground.
+priv const FRESH: u64 = 600_000_000
+/// After that a sign runs from its label to its words, over and over: it is on its way.
+priv const RUNNING: [str; 4] = ["› ", "››", " ›", "  "]
+priv const BEAT: u64 = 200_000_000
 priv const PASTES: str = "\x1b[?2004h"
 priv const NO_PASTES: str = "\x1b[?2004l"
 
@@ -15,13 +22,16 @@ pub struct Typing {
     priv before: Option<std.sys.TtyMode> = .None
     priv editor: Editor
     /// Lines that were sent, and that the model has not got yet.
-    priv sent: Vec<str> = []
+    priv sent: Vec<SentLine> = []
     /// When the last key came.
     priv latest: u64 = 0
     /// Letters that would only finish an answer, and those of them that have come.
     priv expected: str = ""
     priv passed: str = ""
 }
+
+/// A line that waits for the model, and since when.
+priv struct SentLine { text: str, at: u64 }
 
 /// What is left when a task is over: lines that were sent, and a text that was not.
 pub struct LeftOver { pub lines: Vec<str> = [], pub draft: str = "" }
@@ -69,10 +79,10 @@ pub fn Typing.read(mut t: Typing) -> bool needs { std.sys.Stdio, Keys, std.sys.C
     while count < KEYS_AT_ONCE && Keys.is_waiting() {
         // Without a key the terminal is gone, which others take care of.
         let .Some(key) = read_waiting_key() else { break }
+        t.latest = std.sys.Clock.now()
         t.press(key)
         count += 1
     }
-    if count > 0 { t.latest = std.sys.Clock.now() }
     count > 0
 }
 
@@ -102,7 +112,7 @@ pub fn Typing.press(mut t: Typing, key: Key) {
     match key {
         .Enter => {
             let line = t.editor.text.trim()
-            if !line.is_empty() { t.sent.push(line) }
+            if !line.is_empty() { t.sent.push(SentLine { text: line, at: t.latest }) }
             t.editor = Editor.new([], "")
         }
         // Ctrl-C comes as a signal, and the others mean something only between two tasks.
@@ -119,9 +129,30 @@ pub fn Typing.is_busy(t: Typing) -> bool needs { std.sys.Clock } {
 
 /// The lines for the model. Commands stay until the task is over.
 pub fn Typing.take(mut t: Typing) -> Vec<str> {
-    let out = [ line.clone() for line in t.sent if !is_for_ichor(line) ]
-    t.sent = [ line.clone() for line in t.sent if is_for_ichor(line) ]
+    let out = [ line.text.clone() for line in t.sent if !is_for_ichor(line.text) ]
+    t.sent = [ line.clone() for line in t.sent if is_for_ichor(line.text) ]
     out
+}
+
+/// Whether something moves in the rows below.
+pub fn Typing.is_moving(t: Typing) -> bool { t.is_on() && !t.sent.is_empty() }
+
+/// A line that waits. The model gets it with its next step, and Ichor gets a command when the task is over.
+priv fn waiting_row(theme: Theme, line: SentLine, place: u64, width: u64, now: u64) -> str {
+    let name = if is_for_ichor(line.text) { "then" } else { "next" }
+    let words = fitting(line.text, std.num.max(width, 2 * MARGIN) - MARGIN)
+    if theme.plain.is_empty() { return "${in_margin(name)}$words" }
+
+    let age = now - std.num.min(line.at, now)
+    if age < FRESH {
+        let stamp = " ${std.text.ascii_upper_str(name)} "
+        let gap = " ".repeat(MARGIN - stamp.len())
+        return "${theme.label}$stamp${theme.plain}$gap${theme.strong}$words${theme.plain}"
+    }
+    // Each row is one beat behind the one above, so that several of them move like a wave.
+    let beat = (age / BEAT + RUNNING.len() - place % RUNNING.len()) % RUNNING.len()
+    let sign = "${theme.accent}${RUNNING[beat]}${theme.plain}"
+    "${theme.quiet}$name${theme.plain} $sign ${theme.quiet}$words${theme.plain}"
 }
 
 priv fn is_for_ichor(line: str) -> bool { looks_like_command(line) || line.starts_with(OWN) }
@@ -129,16 +160,18 @@ priv fn is_for_ichor(line: str) -> bool { looks_like_command(line) || line.start
 pub fn Typing.take_all(mut t: Typing) -> LeftOver {
     let draft = t.editor.text.clone()
     t.editor = Editor.new([], "")
-    LeftOver { lines: std.mem.take(mut t.sent), draft }
+    let lines = [ line.text.clone() for line in t.sent ]
+    t.sent = []
+    LeftOver { lines, draft }
 }
 
 /// The rows below the text of the session, and where the cursor is in them.
-pub fn Typing.rows(t: Typing, theme: Theme, width: u64) -> (Vec<str>, Option<TypingSpot>) {
+pub fn Typing.rows(t: Typing, theme: Theme, width: u64, now: u64) -> (Vec<str>, Option<TypingSpot>) {
     let out: Vec<str> = []
-    for line in t.sent {
-        let shown = fitting(line.replace("\n", " "), std.num.max(width, 2 * MARGIN) - MARGIN)
-        out.push("${theme.quiet}${in_margin("then")}$shown${theme.plain}")
-    }
+    let shown = std.num.min(t.sent.len(), MOST_WAITING)
+    for i in 0..shown { out.push(waiting_row(theme, t.sent[i], i, width, now)) }
+    let more = t.sent.len() - shown
+    if more > 0 { out.push("${theme.quiet}${in_margin("")}$more more${theme.plain}") }
     if t.editor.text.is_empty() { return (out, .None) }
 
     let d = t.editor.drawing(std.num.max(width, SIGN_WIDTH + 2) - SIGN_WIDTH - 1)
