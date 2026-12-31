@@ -68,19 +68,6 @@ jobs:
           if (Test-Path "$ichor.old") { throw 'the replaced program is still there' }
           exit 0
 
-      - name: Update from an older one, on Windows (for this branch only)
-        if: runner.os == 'Windows'
-        run: |
-          sed -i 's/VERSION: str = "1.0.0"/VERSION: str = "0.9.9"/' src/main.blood
-          mkdir older
-          blood build ichor.main -o older/ichor.exe
-          older/ichor.exe --version
-          older/ichor.exe update
-          older/ichor.exe --version
-          sha256sum older/ichor.exe
-          ls -la older
-          sha256sum older/ichor.exe | grep -q '^\\\?aebb820af338a84f'
-
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.runner }}
