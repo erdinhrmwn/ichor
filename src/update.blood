@@ -67,7 +67,8 @@ priv fn look_for_update() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.
 }
 
 /// What that program does. An answer without a version is kept as well, or it would be asked at every start.
-priv fn keep_newest() -> u8 needs { Web, Person, Stop, std.sys.Fs, std.sys.Env } {
+priv fn keep_newest() -> u8 needs { Web, Person, Stop, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    remove_replaced()
     // Without a connection nothing is known, and the next start asks again.
     let place = page_of_newest() catch { ToolError { .. } => return 1 }
     // The folder is there once Ichor has been set up.
@@ -118,6 +119,7 @@ priv fn file_of(version: str, name: str) -> Vec<u8> needs { Web, Person, Stop } 
 priv fn update() -> u8
     needs { Web, Person, Stop, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
 {
+    remove_replaced()
     try {
         let .Some(version) = version_in(page_of_newest()?) else {
             fail ToolError { why: "cannot tell which version is the newest" }
@@ -201,7 +203,7 @@ priv fn put_in_place(program: Vec<u8>, folder: str, version: str)
     let is_windows = std.os.target() is .Windows
     let target = if is_windows { "$folder/ichor.exe" } else { "$folder/ichor" }
     let new = if is_windows { "$folder/ichor.new.exe" } else { "$folder/.ichor.new" }
-    let old = "$target.old"
+    let old = replaced_in(folder)
     defer remove_quietly(new)
     try {
         std.sys.Fs.remove(new) ?? ()
@@ -231,6 +233,18 @@ priv fn put_in_place(program: Vec<u8>, folder: str, version: str)
     } catch {
         std.sys.IoError { kind, .. } => fail ToolError { why: "it cannot be written to $folder: $kind" }
         ToolError { why } => fail ToolError { why }
+    }
+}
+
+/// Where the program before this one lies on Windows. It cannot be removed while it still runs, which it does
+/// when it has just replaced itself.
+priv fn replaced_in(folder: str) -> str { "$folder/ichor.exe.old" }
+
+/// Removes the program before this one, once it has ended.
+priv fn remove_replaced() needs { std.sys.Fs, std.sys.Process } {
+    if std.os.target() is .Windows {
+        let folder = folder_of_program() catch { ToolError { .. } => return }
+        remove_quietly(replaced_in(folder))
     }
 }
 
