@@ -78,3 +78,45 @@ test "a program that does not start leaves the old one where it is" {
         assert std.sys.Fs.read_text(target)? == right && std.sys.Fs.list(folder)?.len() == 1
     }
 }
+
+/// A program for Windows that tells `version`, and that goes on for a minute when it is not asked for it.
+/// PowerShell makes it: nothing that comes with Windows calls itself Ichor.
+priv fn make_program(path: str, version: str)
+    needs { std.sys.Process, std.sys.Env }
+    fails { std.sys.IoError }
+{
+    let tell = "if (a.Length > 0) { System.Console.WriteLine(\"ichor $version\"); return; }"
+    let stay = "System.Threading.Thread.Sleep(60000);"
+    let code = "public class P { public static void Main(string[] a) { $tell $stay } }"
+    let kind = "-OutputType ConsoleApplication -OutputAssembly '$path'"
+    let words = shell_words("Add-Type -TypeDefinition '$code' $kind")
+    let command = std.sys.command(words[0])
+    for word in words[1..] { std.sys.arg(mut command, word) }
+    let _ = std.sys.Process.run_status(command)?
+}
+
+test "on Windows a program is replaced while it runs, and removed once it has ended" {
+    if !(std.os.target() is .Windows) { return }
+    provide { std.sys.Host } {
+        let place = std.r#test.TempDir.with_prefix("ichor-update")?
+        defer std.r#test.TempDir.close(move place) ?? ()
+        let folder = slashed(place.path())
+        let (target, other) = ("$folder/ichor.exe", "$folder/other.exe")
+        make_program(target, "1.2.2")?
+        make_program(other, "1.2.3")?
+        let (before, after) = (std.sys.Fs.read(target)?, std.sys.Fs.read(other)?)
+
+        assert (try put_in_place(after, folder, "1.2.4")).is_err()
+        assert std.sys.Fs.read(target)? == before && !std.sys.Fs.exists(replaced_in(folder))?
+
+        let running = std.sys.spawn_io(std.sys.command(target), std.sys.SpawnOptions.piped())?
+        let done = try put_in_place(after, folder, "1.2.3")
+        remove_quietly(replaced_in(folder))
+        let is_left = std.sys.Fs.exists(replaced_in(folder)) ?? false
+        std.sys.IoChild.abort(move running)
+        assert done.is_ok() && is_left && std.sys.Fs.read(target)? == after
+
+        remove_quietly(replaced_in(folder))
+        assert !std.sys.Fs.exists(replaced_in(folder))? && std.sys.Fs.read(target)? == after
+    }
+}
